@@ -1,0 +1,266 @@
+import { DatePipe } from '@angular/common';
+import { Component, computed, inject, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { buildFiles } from './aggregator-connection';
+import { LogAggregator } from './log-aggregator';
+import { DirEntry, FoundFile, LogStore, saveBlob } from './log-store';
+import { Session, SourceEvent, buildSessions, sessionsToText } from './sessions';
+import { TOOLS } from './tools.config';
+
+type Mode = 'auto' | 'manual';
+interface Crumb {
+  name: string;
+  handle: FileSystemDirectoryHandle;
+}
+interface Retrieved {
+  name: string;
+  lines: number;
+  size: number;
+  blob: Blob;
+}
+interface AppResult {
+  application: string;
+  status: 'ok' | 'absent' | 'empty' | 'error';
+  message?: string;
+  /** Nombre de lignes lues pour cette application. */
+  count: number;
+  files: Retrieved[];
+}
+
+@Component({
+  selector: 'app-log-retrieval',
+  imports: [FormsModule, DatePipe],
+  templateUrl: './log-retrieval.html',
+  styleUrl: './log-retrieval.css',
+})
+export class LogRetrieval {
+  protected readonly store = inject(LogStore);
+  protected readonly aggregator = inject(LogAggregator);
+
+  protected readonly mode = signal<Mode>('auto');
+  protected readonly error = signal<string | null>(null);
+  protected readonly loading = signal(false);
+  protected readonly progress = signal('');
+
+  // Mode automatique : environnements fournis par logAggregator
+  protected readonly urlInput = signal(this.aggregator.url());
+  protected readonly envId = signal('');
+  protected readonly tools = TOOLS;
+  protected readonly toolId = signal(TOOLS[0].id);
+  protected readonly tool = computed(() => TOOLS.find((t) => t.id === this.toolId()) ?? TOOLS[0]);
+  protected readonly date = signal(new Date().toISOString().slice(0, 10));
+  protected readonly results = signal<AppResult[] | null>(null);
+  protected readonly sessions = signal<Session[]>([]);
+  protected readonly typeFilter = signal('');
+  protected readonly errorsOnly = signal(false);
+  protected readonly openIds = signal<ReadonlySet<string>>(new Set());
+  protected readonly limit = signal(100);
+  protected readonly types = computed(() => [...new Set(this.sessions().map((s) => s.type))].sort());
+  protected readonly visibleSessions = computed(() =>
+    this.sessions().filter((s) => (!this.typeFilter() || s.type === this.typeFilter()) && (!this.errorsOnly() || s.errors > 0)),
+  );
+
+  protected readonly groups = computed(() => {
+    const groups = new Map<string, { id: string; name: string }[]>();
+    for (const s of this.aggregator.sources()) {
+      const list = groups.get(s.group) ?? [];
+      list.push({ id: s.id, name: s.name });
+      groups.set(s.group, list);
+    }
+    return [...groups].map(([name, items]) => ({ name, items }));
+  });
+  protected readonly env = computed(() => this.aggregator.sources().find((s) => s.id === this.envId()));
+  protected readonly retrievedFiles = computed(() => this.results()?.flatMap((r) => r.files) ?? []);
+
+  // Mode manuel : navigation dans un dossier de serveur monté
+  protected readonly crumbs = signal<Crumb[]>([]);
+  protected readonly entries = signal<DirEntry[]>([]);
+  protected readonly entryInfo = signal<ReadonlyMap<string, FoundFile>>(new Map());
+  protected readonly selected = signal<ReadonlyMap<string, FoundFile>>(new Map());
+  protected readonly selectedList = computed(() => [...this.selected().values()]);
+  protected readonly selectedSize = computed(() => this.selectedList().reduce((n, f) => n + f.size, 0));
+
+  private async run(action: () => Promise<void>) {
+    this.error.set(null);
+    this.loading.set(true);
+    try {
+      await action();
+    } catch (e) {
+      this.error.set(e instanceof Error ? e.message : String(e));
+    } finally {
+      this.loading.set(false);
+      this.progress.set('');
+    }
+  }
+
+  protected setMode(mode: Mode) {
+    this.mode.set(mode);
+    this.error.set(null);
+  }
+
+  // ---- mode automatique ----
+  protected reconnect() {
+    this.aggregator.connect(this.urlInput().trim() || undefined);
+  }
+
+  protected chooseEnv(id: string) {
+    this.envId.set(id);
+    this.clearResults();
+  }
+
+  protected chooseTool(id: string) {
+    this.toolId.set(id);
+    this.clearResults();
+  }
+
+  private clearResults() {
+    this.results.set(null);
+    this.sessions.set([]);
+    this.typeFilter.set('');
+    this.errorsOnly.set(false);
+    this.openIds.set(new Set());
+    this.limit.set(100);
+  }
+
+  protected countOf(type: string) {
+    return this.sessions().filter((s) => s.type === type).length;
+  }
+
+  protected toggleSession(id: string) {
+    const next = new Set(this.openIds());
+    if (!next.delete(id)) next.add(id);
+    this.openIds.set(next);
+  }
+
+  protected downloadSessions() {
+    const text = sessionsToText(this.visibleSessions());
+    saveBlob(`${this.tool().name}-${this.env()?.name ?? 'env'}-${this.date()}.log`.replace(/[\\/:*?"<>|\s]+/g, '_'), new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  }
+
+  /** Récupère, via logAggregator, les logs de chaque application de l'outil pour l'environnement choisi. */
+  protected retrieve() {
+    return this.run(async () => {
+      const env = this.env();
+      if (!env) return;
+      const results: AppResult[] = [];
+      const collected: SourceEvent[] = [];
+      this.clearResults();
+      const filter = this.tool().filter;
+      for (const application of this.tool().applications) {
+        const project = env.applications.find((a) => a.toLowerCase() === application.toLowerCase());
+        if (!project) {
+          results.push({ application, status: 'absent', count: 0, files: [] });
+          continue;
+        }
+        this.progress.set(`${application} : lecture…`);
+        try {
+          const events = await this.aggregator.fetchEvents({ sourceId: env.id, project, date: this.date() }, (n) =>
+            this.progress.set(`${application} : ${n.toLocaleString('fr-FR')} lignes`),
+          );
+          for (const e of events) collected.push({ application, timestampMs: e.timestampMs, seq: e.seq, raw: e.raw });
+          const files = filter
+            ? []
+            : buildFiles(events).map((f) => {
+                const blob = new Blob([f.text], { type: 'text/plain;charset=utf-8' });
+                return { name: f.name, lines: f.lines, size: blob.size, blob };
+              });
+          results.push({ application, status: events.length ? 'ok' : 'empty', count: events.length, files });
+        } catch (e) {
+          results.push({ application, status: 'error', message: e instanceof Error ? e.message : String(e), count: 0, files: [] });
+        }
+      }
+      this.results.set(results);
+      if (filter) {
+        // Seules les sessions repérées par le filtre sont conservées : rien n'est téléchargé d'office.
+        this.sessions.set(buildSessions(collected, filter));
+      } else {
+        await this.saveAll(results.flatMap((r) => r.files));
+      }
+    });
+  }
+
+  protected saveOne(file: Retrieved) {
+    saveBlob(file.name, file.blob);
+  }
+
+  protected saveAllRetrieved() {
+    return this.run(() => this.saveAll(this.retrievedFiles()));
+  }
+
+  private async saveAll(files: Retrieved[]) {
+    for (const f of files) {
+      saveBlob(f.name, f.blob);
+      await new Promise((r) => setTimeout(r, 300)); // évite le blocage des téléchargements multiples
+    }
+  }
+
+  // ---- mode manuel ----
+  protected pickRoot() {
+    return this.run(async () => {
+      const handle = await this.store.pickDirectory();
+      if (!handle) return;
+      this.crumbs.set([{ name: handle.name, handle }]);
+      await this.loadEntries();
+    });
+  }
+
+  protected enter(entry: DirEntry) {
+    return this.run(async () => {
+      this.crumbs.update((c) => [...c, { name: entry.name, handle: entry.handle as FileSystemDirectoryHandle }]);
+      await this.loadEntries();
+    });
+  }
+
+  protected goTo(index: number) {
+    return this.run(async () => {
+      this.crumbs.update((c) => c.slice(0, index + 1));
+      await this.loadEntries();
+    });
+  }
+
+  private async loadEntries() {
+    const crumbs = this.crumbs();
+    const current = crumbs.at(-1);
+    if (!current) return;
+    const location = crumbs.map((c) => c.name).join('/');
+    const entries = await this.store.list(current.handle);
+    const info = new Map<string, FoundFile>();
+    await Promise.all(
+      entries.filter((e) => !e.isDir).map(async (e) => info.set(e.name, await this.store.describe(e.handle as FileSystemFileHandle, location))),
+    );
+    this.entries.set(entries);
+    this.entryInfo.set(info);
+  }
+
+  protected isSelected(file: FoundFile) {
+    return this.selected().has(file.key);
+  }
+  protected toggle(file: FoundFile) {
+    const next = new Map(this.selected());
+    if (!next.delete(file.key)) next.set(file.key, file);
+    this.selected.set(next);
+  }
+  protected clearSelection() {
+    this.selected.set(new Map());
+  }
+  protected download(files: FoundFile[]) {
+    return this.run(async () => {
+      for (const f of files) {
+        await this.store.save(f);
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    });
+  }
+
+  protected size(bytes: number) {
+    if (bytes < 1024) return `${bytes} o`;
+    const units = ['Ko', 'Mo', 'Go', 'To'];
+    let v = bytes / 1024;
+    let i = 0;
+    while (v >= 1024 && i < units.length - 1) {
+      v /= 1024;
+      i++;
+    }
+    return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+  }
+}
