@@ -1,0 +1,37 @@
+import { buildSessions, sessionsToText, SourceEvent } from './sessions';
+
+const filter = { trigger: /Start Authentification Session with Type: (DYN|TFA)\b/ };
+const ev = (application: string, seq: number, raw: string): SourceEvent => ({
+  application,
+  seq,
+  timestampMs: Date.parse(raw.slice(0, 23).replace(' ', 'T')),
+  raw,
+});
+
+describe('buildSessions', () => {
+  const events = [
+    ev('bicei-api', 1, '2026-11-02 10:00:00.000|INFO|aaa|BICEI-API|c.S|Start Authentification Session with Type: DYN'),
+    ev('bicei-api', 2, '2026-11-02 10:00:01.000|INFO||BICEI-API|c.S|ligne sans identifiant'),
+    ev('secure-protocol-application', 3, '2026-11-02 10:00:00.500|DEBUG|aaa|SPA|c.X|ligne liée, autre application'),
+    ev('bicei-api', 4, '2026-11-02 10:00:02.000|INFO|bbb|BICEI-API|c.S|Start Authentification Session with Type: OOB'),
+    ev('bicei-api', 5, '2026-11-02 10:00:03.000|ERROR|bbb|BICEI-API|c.S|erreur hors 3DS'),
+    ev('bicei-api', 6, '2026-11-02 10:00:04.000|INFO|ccc|BICEI-API|c.S|Start Authentification Session with Type: TFA'),
+    ev('bicei-api', 7, '2026-11-02 10:00:05.000|ERROR|ccc|BICEI-API|c.E|boom\n\tat Foo.bar'),
+  ];
+
+  it('garde uniquement les sessions DYN et TFA, avec toutes leurs lignes', () => {
+    const sessions = buildSessions(events, filter);
+    expect(sessions.map((s) => [s.id, s.type, s.lines.length, s.errors])).toEqual([
+      ['aaa', 'DYN', 2, 0],
+      ['ccc', 'TFA', 2, 1],
+    ]);
+    expect(sessions[0].lines.map((l) => l.application)).toEqual(['bicei-api', 'secure-protocol-application']);
+  });
+
+  it('restitue les lignes brutes en ordre chronologique', () => {
+    const text = sessionsToText(buildSessions(events, filter));
+    expect(text.split('\n').filter((l) => l.startsWith('2026'))).toHaveLength(4);
+    expect(text).toContain('\tat Foo.bar');
+    expect(text).not.toContain('OOB');
+  });
+});
