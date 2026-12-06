@@ -1,0 +1,22 @@
+<ul class="tree">
+  @for (r of rows(); track $index) {
+    <li [style.padding-left.rem]="r.depth * 1.4">
+      @if (r.project; as p) {
+        <label class="check">
+          @if (selected(); as checked) {
+            <input type="checkbox" [checked]="checked.has(p.path)" (change)="toggled.emit(p.path)" />
+          }
+          <strong>{{ r.name }}</strong>
+        </label>
+        <span class="tag">{{ p.current ?? 'branche inconnue' }}</span>
+        <details>
+          <summary>{{ p.local.length }} locale(s), {{ p.remote.length }} sur origin</summary>
+          <p class="muted">Locales : {{ p.local.join(', ') || 'aucune' }}</p>
+          <p class="muted">Origin : {{ p.remote.join(', ') || 'aucune' }}</p>
+        </details>
+      } @else {
+        <span class="folder">📁 {{ r.name }}</span>
+      }
+    </li>
+  }
+</ul>

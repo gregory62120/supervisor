@@ -1,0 +1,107 @@
+<div class="shell">
+  <header class="hero">
+    <div>
+      <h1>Branches</h1>
+      <p>Visualisez vos projets git, puis changez ou créez des branches avec un script.</p>
+    </div>
+  </header>
+
+  @if (!supported) {
+    <div class="alert" role="alert">Ce navigateur ne permet pas l'accès aux dossiers. Utilisez Chrome ou Edge.</div>
+  }
+  @if (error(); as text) {
+    <div class="alert" role="alert">{{ text }}</div>
+  }
+
+  <section class="card">
+    <div class="card-head">
+      <span class="step">1</span>
+      <div>
+        <h2>Projets</h2>
+        <p>
+          @if (root(); as dir) {
+            {{ projects().length }} projet(s) git dans {{ dir.name }}.
+          } @else {
+            Choisissez le dossier qui contient vos projets.
+          }
+        </p>
+      </div>
+    </div>
+    <div class="row">
+      <button class="primary" (click)="pickRoot()" [disabled]="!supported || loading()">📂 Choisir un dossier…</button>
+      @if (root()) {
+        <button class="ghost" (click)="refresh()" [disabled]="loading()">↻ Actualiser</button>
+        <button class="ghost" (click)="toggleAll()">Tout cocher / décocher</button>
+      }
+    </div>
+
+    @if (projects().length) {
+      <app-project-tree [projects]="projects()" [rootName]="root()?.name ?? ''" [selected]="selected()" (toggled)="toggle($event)" />
+    }
+  </section>
+
+  @if (selected().size) {
+    <section class="card">
+      <div class="card-head">
+        <span class="step">2</span>
+        <div>
+          <h2>Action</h2>
+          <p>{{ selected().size }} projet(s) coché(s).</p>
+        </div>
+      </div>
+      <div class="chips">
+        <button class="chip" [class.on]="action() === 'switch'" (click)="action.set('switch')">Changer de branche</button>
+        <button class="chip" [class.on]="action() === 'create'" (click)="action.set('create')">Créer une branche</button>
+      </div>
+      <datalist id="known-branches">
+        @for (b of knownBranches(); track b) {
+          <option [value]="b"></option>
+        }
+      </datalist>
+      <div class="row">
+        <label class="grow">
+          {{ action() === 'create' ? 'Nom de la nouvelle branche' : 'Branche' }}
+          <input list="known-branches" [ngModel]="branch()" (ngModelChange)="branch.set($event)" />
+        </label>
+        @if (action() === 'create') {
+          <label class="grow">
+            À partir de (vide : branche courante)
+            <input list="known-branches" [ngModel]="base()" (ngModelChange)="base.set($event)" />
+          </label>
+        }
+      </div>
+      <div class="row">
+        <label class="check">
+          <input type="checkbox" [ngModel]="fetch()" (ngModelChange)="fetch.set($event)" />
+          Fetch avant
+        </label>
+        @if (action() === 'switch') {
+          <label class="check">
+            <input type="checkbox" [ngModel]="pull()" (ngModelChange)="pull.set($event)" />
+            Pull après
+          </label>
+        } @else {
+          <label class="check">
+            <input type="checkbox" [ngModel]="push()" (ngModelChange)="push.set($event)" />
+            Pousser la nouvelle branche
+          </label>
+        }
+      </div>
+      <div class="row">
+        <label class="grow">
+          Chemin complet (facultatif)
+          <input [ngModel]="rootPath.path()" (ngModelChange)="rootPath.set($event)" [placeholder]="'Par défaut : le dossier « ' + root()?.name + ' » choisi à l’étape 1'" />
+        </label>
+      </div>
+      @if (branch().trim() && rootPath.valid()) {
+        <app-script-view [script]="script()" />
+        @if (!rootPath.path().trim()) {
+          <p class="muted">Collez-le dans un terminal ouvert dans « {{ root()?.name }} » ou l'un de ses sous-dossiers.</p>
+        }
+      } @else {
+        <p class="muted">Indiquez la branche pour afficher le script. Un chemin complet commence par / ou ~.</p>
+      }
+      <p class="muted">Les projets avec des changements non commités ne sont pas touchés. Après le script, cliquez sur « Actualiser ».</p>
+    </section>
+  }
+</div>

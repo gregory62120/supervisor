@@ -1,0 +1,8 @@
+.tree { list-style: none; padding: 0; margin: 1rem 0 0; }
+.tree li { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; padding-block: .3rem; border-bottom: 1px solid var(--line); }
+.tree .check { font-size: .9rem; color: var(--ink); }
+.tree details { margin-left: auto; font-size: .82rem; color: var(--muted); }
+.tree details[open] { flex-basis: 100%; }
+.tree summary { cursor: pointer; }
+.folder { color: var(--muted); }
+:host { display: block; background: none; }

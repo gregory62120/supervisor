@@ -4,7 +4,7 @@
   display: block; flex: 1; background: var(--bg); color: var(--ink);
   font: 15px/1.5 Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
-.shell { max-width: 880px; margin: 0 auto; padding: 2rem 1rem 6rem; display: grid; gap: 1.1rem; }
+.shell { max-width: 880px; margin: 0 auto; padding: 2rem 1rem 6rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.1rem; }
 .hero { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; align-items: center; margin-bottom: .5rem; }
 h1 { margin: 0; font-size: 1.65rem; letter-spacing: -.02em; }
 .hero p { margin: .15rem 0 0; color: var(--muted); }
