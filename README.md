@@ -12,6 +12,22 @@ ng serve
 
 Once the server is running, open your browser and navigate to `http://localhost:4200/`. The application will automatically reload whenever you modify any of the source files.
 
+## Connexion à logAggregator
+
+La page « Analyse log » lit les logs via logAggregator, qui doit tourner sur votre machine (`http://127.0.0.1:3000`).
+
+Pour utiliser le site publié sur GitHub Pages (<https://gregory62120.github.io/supervisor/>), autorisez son adresse au démarrage, depuis le dossier de logAggregator :
+
+```bash
+LOG_AGGREGATOR_ALLOWED_ORIGINS=https://gregory62120.github.io ./start.sh
+```
+
+L'adresse s'écrit sans `/supervisor` ni `/` final. Sans cette variable, logAggregator refuse la connexion (`403 Forbidden`). Si le navigateur demande l'accès au réseau local, acceptez.
+
+## Déploiement
+
+Chaque push sur `main` lance les tests, compile et publie le site sur GitHub Pages (voir `.github/workflows/deploy.yml`).
+
 ## Code scaffolding
 
 Angular CLI includes powerful code scaffolding tools. To generate a new component, run:
