@@ -1,0 +1,255 @@
+<div class="shell">
+  <header class="hero">
+    <div>
+      <h1>Mise à jour projets</h1>
+      <p>Appliquez les mêmes modifications à tous les projets git d'un dossier.</p>
+    </div>
+  </header>
+
+  @if (!supported) {
+    <div class="alert" role="alert">Ce navigateur ne permet pas l'accès aux dossiers. Utilisez Chrome ou Edge.</div>
+  }
+  @if (error(); as text) {
+    <div class="alert" role="alert">{{ text }}</div>
+  }
+
+  <section class="card">
+    <div class="card-head">
+      <span class="step">1</span>
+      <div>
+        <h2>Dossier</h2>
+        <p>Tous les sous-dossiers sont parcourus à la recherche de projets git.</p>
+      </div>
+    </div>
+    <div class="row">
+      <button class="primary" (click)="pickRoot()" [disabled]="!supported || !!busy()">📂 Choisir un dossier…</button>
+      @if (root(); as dir) {
+        <strong class="chosen">{{ dir.name }}</strong>
+      }
+    </div>
+    @if (projects().length) {
+      <div class="row choice">
+        <span class="muted">{{ chosen().size }} projet(s) choisi(s) sur {{ projects().length }}</span>
+        <button class="ghost" (click)="chooseAll()" [disabled]="!!busy()">Tout cocher / décocher</button>
+      </div>
+      <app-project-tree [projects]="projects()" [rootName]="root()?.name ?? ''" [selected]="chosen()" (toggled)="choose($event)" />
+    }
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <span class="step">2</span>
+      <div>
+        <h2>Règles</h2>
+        <p>Appliquées dans l'ordre à chaque projet.</p>
+      </div>
+    </div>
+
+    @for (rule of rules(); track $index; let i = $index) {
+      <div class="rule">
+        <div class="rule-head">
+          <strong>{{ rule.kind === 'maven' ? 'Maven (pom.xml)' : rule.kind === 'npm' ? 'npm (package.json)' : 'Rechercher / remplacer' }}</strong>
+          <button class="ghost" (click)="removeRule(i)">Supprimer</button>
+        </div>
+        <div class="row">
+          @if (rule.kind === 'replace') {
+            <label class="grow">
+              Fichiers
+              <input [ngModel]="rule.files" (ngModelChange)="patch(i, { files: $event })" placeholder="application*.yml, *.properties" />
+            </label>
+            <label class="grow">
+              Rechercher
+              <input [ngModel]="rule.search" (ngModelChange)="patch(i, { search: $event })" placeholder="https://ancienne-url" />
+            </label>
+            <label class="grow">
+              Remplacer par
+              <input [ngModel]="rule.value" (ngModelChange)="patch(i, { value: $event })" />
+            </label>
+            <label class="check">
+              <input type="checkbox" [ngModel]="rule.regex" (ngModelChange)="patch(i, { regex: $event })" />
+              Expression régulière
+            </label>
+          } @else {
+            <label>
+              Cible
+              <select [ngModel]="rule.target" (ngModelChange)="patch(i, { target: $event })">
+                <option value="project">Version du projet</option>
+                @if (rule.kind === 'maven') {
+                  <option value="parent">Version du parent</option>
+                  <option value="property">Propriété</option>
+                }
+                <option value="dependency">{{ rule.kind === 'maven' ? 'Dépendance ou plugin' : 'Dépendance' }}</option>
+              </select>
+            </label>
+            @if (rule.target !== 'project') {
+              <label class="grow">
+                {{ rule.target === 'property' ? 'Nom de la propriété' : rule.kind === 'maven' ? 'artifactId ou groupId:artifactId' : 'Nom du paquet' }}
+                <input [ngModel]="rule.name" (ngModelChange)="patch(i, { name: $event })" />
+              </label>
+            }
+            <label class="grow">
+              {{ rule.target === 'property' ? 'Nouvelle valeur' : 'Nouvelle version' }}
+              <input [ngModel]="rule.value" (ngModelChange)="patch(i, { value: $event })" />
+            </label>
+          }
+        </div>
+        @if (ruleError(rule); as text) {
+          <p class="muted">{{ text }}</p>
+        }
+      </div>
+    }
+
+    <div class="row">
+      <button class="ghost" (click)="addRule('maven')">+ Maven</button>
+      <button class="ghost" (click)="addRule('npm')">+ npm</button>
+      <button class="ghost" (click)="addRule('replace')">+ Rechercher / remplacer</button>
+    </div>
+    <div class="row">
+      <button class="primary big" (click)="preview()" [disabled]="!root() || !ready() || !!busy()">{{ busy() || '🔎 Aperçu des modifications' }}</button>
+    </div>
+  </section>
+
+  @if (result(); as res) {
+    <section class="card">
+      <div class="card-head">
+        <span class="step">3</span>
+        <div>
+          <h2>Aperçu</h2>
+          <p>{{ res.projects }} projet(s) git trouvé(s), {{ selected().length }} à modifier. Rien n'est encore écrit.</p>
+        </div>
+      </div>
+
+      @for (p of res.changes; track p.path) {
+        <article class="project">
+          <label class="check">
+            @if (p.files.length) {
+              <input type="checkbox" [checked]="!excluded().has(p.path)" (change)="toggle(p)" [disabled]="!!written()" />
+            }
+            <strong>{{ label(p.path) }}</strong>
+            <span class="tag">{{ currentBranch(p.path) }}</span>
+          </label>
+          @for (w of p.warnings; track $index) {
+            <p class="muted"><span class="tag warn">attention</span> {{ w }}</p>
+          }
+          @for (f of p.files; track f.path) {
+            <details>
+              <summary>{{ f.path }} — {{ f.lines.length }} modification(s)</summary>
+              <div class="lines">
+                @for (l of f.lines; track l.number) {
+                  <div class="diff del">{{ l.number }} - {{ l.before }}</div>
+                  <div class="diff add">{{ l.number }} + {{ l.after }}</div>
+                }
+              </div>
+            </details>
+          }
+        </article>
+      } @empty {
+        <p class="muted">Aucun fichier à modifier.</p>
+      }
+
+      @if (selected().length && !written()) {
+        <div class="row">
+          <button class="primary big" (click)="apply()" [disabled]="!!busy()">{{ busy() || 'Modifier ' + selected().length + ' projet(s)' }}</button>
+        </div>
+      }
+    </section>
+  }
+
+  @if (written()?.length) {
+    <section class="card">
+      <div class="card-head">
+        <span class="step">4</span>
+        <div>
+          <h2>Git</h2>
+          <p>Fichiers modifiés dans {{ written()!.length }} projet(s). Lancez les scripts dans l'ordre.</p>
+        </div>
+      </div>
+      <div class="chips">
+        <button class="chip on">Scripts à lancer</button>
+        <button class="chip" disabled>Automatique (back à venir)</button>
+      </div>
+      <datalist id="update-branches">
+        @for (b of knownBranches(); track b) {
+          <option [value]="b"></option>
+        }
+      </datalist>
+      <div class="chips">
+        <button class="chip" [class.on]="!existing()" (click)="existing.set(false)">Nouvelle branche</button>
+        <button class="chip" [class.on]="existing()" (click)="existing.set(true)">Branche existante</button>
+      </div>
+      <div class="row">
+        <label class="grow">
+          Branche
+          <input [attr.list]="existing() ? 'update-branches' : null" [ngModel]="branch()" (ngModelChange)="branch.set($event)" />
+        </label>
+        <label class="grow">
+          Message de commit
+          <input [ngModel]="message()" (ngModelChange)="message.set($event)" />
+        </label>
+      </div>
+      <div class="row">
+        <label class="grow">
+          Chemin complet (facultatif)
+          <input [ngModel]="rootPath.path()" (ngModelChange)="rootPath.set($event)" [placeholder]="'Par défaut : le dossier « ' + root()?.name + ' » choisi à l’étape 1'" />
+        </label>
+      </div>
+
+      @if (branch().trim() && message().trim() && rootPath.valid()) {
+        @if (!rootPath.path().trim()) {
+          <p class="muted">Collez les scripts dans un terminal ouvert dans « {{ root()?.name }} » ou l'un de ses sous-dossiers.</p>
+        }
+
+        <h3 class="sub">4.1 — Commit</h3>
+        @if (existing()) {
+          <p class="muted">
+            Si git refuse de changer de branche dans un projet (le fichier y est différent), annulez la modification de ce projet, placez-le sur la
+            branche avec l'onglet « Branches », puis refaites l'aperçu.
+          </p>
+        } @else {
+          <p class="muted">La branche part de celle actuellement ouverte dans chaque projet.</p>
+        }
+        <p class="muted">Si un fichier modifié avait déjà des changements non commités, ils seront commités avec.</p>
+        <app-script-view [script]="commitScript()" />
+
+        <h3 class="sub">4.2 — Push</h3>
+        <div class="chips">
+          <button class="chip" [class.on]="!force()" (click)="force.set(false)">Push</button>
+          <button class="chip" [class.on]="force()" (click)="force.set(true)">Force-push</button>
+        </div>
+        @if (force()) {
+          <p class="muted">
+            <span class="tag warn">attention</span> La branche distante est réécrite. <code>--force-with-lease</code> refuse seulement si elle contient des
+            commits que vous n'avez jamais récupérés.
+          </p>
+        }
+        <app-script-view [script]="pushScript()" />
+
+        <h3 class="sub">4.3 — Merge request</h3>
+        <div class="chips">
+          <button class="chip" [class.on]="mrMethod() === 'browser'" (click)="mrMethod.set('browser')">Formulaire GitLab</button>
+          <button class="chip" [class.on]="mrMethod() === 'glab'" (click)="mrMethod.set('glab')">Création directe (glab)</button>
+        </div>
+        <p class="muted">
+          @if (mrMethod() === 'browser') {
+            Ouvre un onglet prérempli par projet : il reste à valider. Rien à installer.
+          } @else {
+            Nécessite l'outil <code>glab</code> installé et connecté à votre GitLab (<code>glab auth login</code>).
+          }
+        </p>
+        <div class="row">
+          <label class="grow">
+            Branche cible (vide : branche par défaut)
+            <input list="update-branches" [ngModel]="target()" (ngModelChange)="target.set($event)" />
+          </label>
+          <label class="grow">
+            Titre (vide : message de commit)
+            <input [ngModel]="title()" (ngModelChange)="title.set($event)" />
+          </label>
+        </div>
+        <app-script-view [script]="mrScript()" />
+      } @else {
+        <p class="muted">Indiquez la branche et le message pour afficher les scripts. Un chemin complet commence par /, ~ ou une lettre de lecteur.</p>
+      }
+    </section>
+  }
+</div>

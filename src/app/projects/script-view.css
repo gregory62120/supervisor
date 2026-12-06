@@ -1,0 +1,6 @@
+:host { display: block; min-height: 0; background: none; margin-top: .9rem; }
+.head { display: flex; justify-content: space-between; align-items: center; margin-bottom: .4rem; font-size: .85rem; color: var(--muted); }
+pre { margin: 0; background: #14172a; color: #d8dcf0; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: .8rem 1rem; border-radius: 12px; max-height: 24rem; overflow: auto; user-select: all; }
+.shells { display: flex; gap: .3rem; }
+.shells button { background: transparent; border: 1px solid var(--line); color: var(--muted); padding: .3rem .75rem; font-size: .8rem; }
+.shells button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
