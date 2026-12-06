@@ -1,0 +1,269 @@
+<div class="shell">
+  <header class="hero">
+    <div>
+      <h1>Analyse log</h1>
+      <p>Retrouvez et téléchargez les fichiers de logs de vos serveurs.</p>
+    </div>
+    <div class="seg" role="tablist">
+      <button role="tab" [attr.aria-selected]="mode() === 'auto'" (click)="setMode('auto')">Automatique</button>
+      <button role="tab" [attr.aria-selected]="mode() === 'manual'" (click)="setMode('manual')">Parcourir les dossiers</button>
+    </div>
+  </header>
+
+  @if (!store.supported) {
+    <div class="alert" role="alert">Ce navigateur ne permet pas l'accès aux dossiers. Utilisez Chrome ou Edge.</div>
+  }
+  @if (error(); as message) {
+    <div class="alert" role="alert">{{ message }}</div>
+  }
+
+  @if (mode() === 'auto') {
+    <section class="card">
+      <div class="card-head">
+        <span class="step">1</span>
+        <div>
+          <h2>Environnement</h2>
+          <p>
+            Fournis par logAggregator
+            <span class="dot" [class.ok]="aggregator.state() === 'connected'" [class.wait]="aggregator.state() === 'connecting'"></span>
+            {{ aggregator.state() === 'connected' ? 'connecté' : aggregator.state() === 'connecting' ? 'connexion…' : 'non connecté' }}
+          </p>
+        </div>
+      </div>
+
+      @if (aggregator.state() === 'connected') {
+        @for (g of groups(); track g.name) {
+          <h3 class="group">{{ g.name }}</h3>
+          <div class="chips">
+            @for (e of g.items; track e.id) {
+              <button class="chip" [class.on]="e.id === envId()" (click)="chooseEnv(e.id)">{{ e.name }}</button>
+            }
+          </div>
+        }
+        @if (!groups().length) {
+          <p class="muted">Aucun environnement n'est configuré dans logAggregator (config/sources.json).</p>
+        }
+      } @else if (aggregator.state() === 'closed') {
+        <div class="add-box">
+          <p class="explain">
+            Impossible de joindre logAggregator. Vérifiez qu'il est démarré sur votre machine (<code>start.sh</code>)
+            et que l'adresse de cette page est autorisée
+            (variable <code>LOG_AGGREGATOR_ALLOWED_ORIGINS</code> pour une page GitHub Pages).
+          </p>
+          <button class="primary" (click)="reconnect()">Réessayer</button>
+        </div>
+      }
+
+      <details class="conn">
+        <summary>Adresse de logAggregator</summary>
+        <div class="row">
+          <label class="grow">
+            URL
+            <input [ngModel]="urlInput()" (ngModelChange)="urlInput.set($event)" name="aggUrl" />
+          </label>
+          <button class="ghost" (click)="reconnect()">Se connecter</button>
+        </div>
+      </details>
+    </section>
+
+    @if (env()) {
+      <section class="card">
+        <div class="card-head">
+          <span class="step">2</span>
+          <div>
+            <h2>Outil</h2>
+            <p>Les applications concernées sont récupérées automatiquement.</p>
+          </div>
+        </div>
+        <div class="chips">
+          @for (t of tools; track t.id) {
+            <button class="chip" [class.on]="t.id === toolId()" (click)="chooseTool(t.id)">{{ t.name }}</button>
+          }
+        </div>
+        <p class="apps">
+          @for (a of tool().applications; track a) {
+            <span class="tag">{{ a }}</span>
+          }
+        </p>
+        <div class="row go">
+          <label>
+            Jour
+            <input type="date" [ngModel]="date()" (ngModelChange)="date.set($event)" name="date" required />
+          </label>
+          <button class="primary big" (click)="retrieve()" [disabled]="loading() || !date()">
+            {{ loading() ? (progress() || 'Récupération…') : (tool().filter ? '🔎 Afficher les logs ' : '⬇ Récupérer les logs ') + tool().name }}
+          </button>
+        </div>
+      </section>
+    }
+
+    @if (results(); as res) {
+      @if (tool().filter) {
+        <section class="card">
+          <div class="card-head">
+            <span class="step">✓</span>
+            <div>
+              <h2>Sessions {{ tool().name }}</h2>
+              <p>{{ sessions().length }} session(s) pour {{ env()?.name }} le {{ date() }}.</p>
+            </div>
+          </div>
+          <ul class="reads">
+            @for (r of res; track r.application) {
+              <li>
+                <strong>{{ r.application }}</strong> :
+                @switch (r.status) {
+                  @case ('absent') { absente de cet environnement }
+                  @case ('empty') { aucun log ce jour-là }
+                  @case ('error') { <span class="tag warn">erreur</span> {{ r.message }} }
+                  @default { {{ r.count.toLocaleString('fr-FR') }} lignes lues }
+                }
+              </li>
+            }
+          </ul>
+
+          @if (sessions().length) {
+            <div class="toolbar">
+              <div class="chips">
+                <button class="chip" [class.on]="!typeFilter()" (click)="typeFilter.set('')">Toutes ({{ sessions().length }})</button>
+                @for (t of types(); track t) {
+                  <button class="chip" [class.on]="typeFilter() === t" (click)="typeFilter.set(t)">{{ t }} ({{ countOf(t) }})</button>
+                }
+              </div>
+              <label class="check">
+                <input type="checkbox" [ngModel]="errorsOnly()" (ngModelChange)="errorsOnly.set($event)" name="errorsOnly" />
+                Avec erreurs seulement
+              </label>
+              <button class="ghost" (click)="downloadSessions()">⬇ Télécharger ({{ visibleSessions().length }})</button>
+            </div>
+
+            @for (s of visibleSessions().slice(0, limit()); track s.id) {
+              <article class="session" [class.has-error]="s.errors > 0">
+                <button class="session-head" (click)="toggleSession(s.id)" [attr.aria-expanded]="openIds().has(s.id)">
+                  <span class="caret">{{ openIds().has(s.id) ? '▾' : '▸' }}</span>
+                  <span class="when">{{ s.start }}</span>
+                  <span class="tag">{{ s.type }}</span>
+                  <code class="sid">{{ s.id.slice(0, 8) }}</code>
+                  <span class="muted-inline">{{ s.lines.length }} lignes</span>
+                  @if (s.errors) {<span class="tag warn">{{ s.errors }} erreur(s)</span>}
+                </button>
+                @if (openIds().has(s.id)) {
+                  <div class="lines">
+                    @for (l of s.lines; track $index) {
+                      <div class="line lv-{{ l.level }}">
+                        <span class="lt">{{ l.time.slice(11) }}</span>
+                        <span class="ll">{{ l.level }}</span>
+                        <span class="la">{{ l.application }}</span>
+                        <span class="lm">{{ l.text }}</span>
+                      </div>
+                    }
+                  </div>
+                }
+              </article>
+            }
+            @if (visibleSessions().length > limit()) {
+              <div class="row"><button class="ghost" (click)="limit.set(limit() + 100)">Afficher plus ({{ visibleSessions().length - limit() }} restantes)</button></div>
+            }
+          } @else {
+            <p class="muted">Aucune session « Start Authentification Session with Type: DYN, TFA ou OOB » ce jour-là.</p>
+          }
+        </section>
+      } @else {
+        <section class="card">
+          <div class="card-head">
+            <span class="step">✓</span>
+            <div>
+              <h2>Résultat</h2>
+              <p>{{ retrievedFiles().length }} fichier(s) pour {{ env()?.name }} le {{ date() }}.</p>
+            </div>
+          </div>
+          @for (r of res; track r.application) {
+            <h3>{{ r.application }}</h3>
+            @switch (r.status) {
+              @case ('absent') {
+                <p class="muted">Cette application n'existe pas dans cet environnement.</p>
+              }
+              @case ('empty') {
+                <p class="muted">Aucun log ce jour-là.</p>
+              }
+              @case ('error') {
+                <p class="muted"><span class="tag warn">erreur</span> {{ r.message }}</p>
+              }
+              @default {
+                <table>
+                  <tbody>
+                    @for (f of r.files; track f.name) {
+                      <tr>
+                        <td>{{ f.name }}</td>
+                        <td class="num">{{ f.lines.toLocaleString('fr-FR') }} lignes</td>
+                        <td class="num">{{ size(f.size) }}</td>
+                        <td class="act"><button class="ghost" (click)="saveOne(f)">⬇</button></td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              }
+            }
+          }
+          @if (retrievedFiles().length) {
+            <div class="row">
+              <button class="ghost" (click)="saveAllRetrieved()">Tout retélécharger</button>
+            </div>
+          }
+        </section>
+      }
+    }
+  } @else {
+    <section class="card">
+      <div class="card-head">
+        <span class="step">1</span>
+        <div>
+          <h2>Choisissez un dossier</h2>
+          <p>Ouvrez le dossier d'un serveur monté sur votre ordinateur, puis naviguez à l'intérieur.</p>
+        </div>
+      </div>
+      <button class="primary" (click)="pickRoot()" [disabled]="!store.supported">📂 Choisir un dossier…</button>
+    </section>
+
+    @if (crumbs().length) {
+      <section class="card">
+        <nav class="crumbs">
+          @for (c of crumbs(); track $index; let last = $last) {
+            @if (last) {
+              <strong>{{ c.name }}</strong>
+            } @else {
+              <a href="javascript:void(0)" (click)="goTo($index)">{{ c.name }}</a><span>›</span>
+            }
+          }
+        </nav>
+        <table>
+          <tbody>
+            @if (crumbs().length > 1) {
+              <tr class="dir" (click)="goTo(crumbs().length - 2)"><td class="chk"></td><td colspan="4">⬆ Dossier parent</td></tr>
+            }
+            @for (e of entries(); track e.name) {
+              @if (e.isDir) {
+                <tr class="dir" (click)="enter(e)"><td class="chk"></td><td colspan="4">📁 {{ e.name }}</td></tr>
+              } @else if (entryInfo().get(e.name); as f) {
+                <tr>
+                  <td class="chk"><input type="checkbox" [checked]="isSelected(f)" (change)="toggle(f)" [attr.aria-label]="f.name" /></td>
+                  <td>{{ f.name }}</td>
+                  <td class="num">{{ size(f.size) }}</td>
+                  <td class="num">{{ f.modified | date: 'dd/MM HH:mm' }}</td>
+                  <td class="act"><button class="ghost" (click)="download([f])">⬇</button></td>
+                </tr>
+              }
+            }
+          </tbody>
+        </table>
+      </section>
+    }
+  }
+</div>
+
+@if (mode() === 'manual' && selectedList().length) {
+  <footer class="bar">
+    <span><strong>{{ selectedList().length }}</strong> fichier(s) · {{ size(selectedSize()) }}</span>
+    <button class="ghost" (click)="clearSelection()">Vider</button>
+    <button class="primary" (click)="download(selectedList())">⬇ Télécharger la sélection</button>
+  </footer>
+}

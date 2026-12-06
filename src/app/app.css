@@ -1,0 +1,5 @@
+:host { display: flex; flex-direction: column; min-height: 100vh; background: #f4f5fa; }
+.tabs { display: flex; gap: .25rem; overflow-x: auto; padding: 0 1rem; background: #fff; border-bottom: 1px solid #e6e8f0; font: 500 15px/1.5 Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; }
+.tabs a { padding: .85rem 1rem; color: #6b7286; text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; }
+.tabs a:hover { color: #1b1f2e; }
+.tabs a.active { color: #4f46e5; border-bottom-color: #4f46e5; }
