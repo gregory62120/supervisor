@@ -18,6 +18,12 @@ describe('scripts git', () => {
     expect(existing).toContain("Apply 'a/api' @('l''a.txt')");
   });
 
+  it('complète le dernier commit en gardant son message sauf indication', () => {
+    const options = { ...location, branch: 'x', existing: true, amend: true };
+    expect(buildCommitScript('bash', projects, { ...options, message: '' })).toContain('git commit --amend --no-edit -- "$@"');
+    expect(buildCommitScript('bash', projects, { ...options, message: 'm2' })).toContain('git commit --amend -m m2 -- "$@"');
+  });
+
   it('ne force le push que sur demande, et avec garde-fou', () => {
     expect(buildPushScript('bash', projects, { ...location, branch: 'x', force: false })).not.toContain('--force');
     expect(buildPushScript('bash', projects, { ...location, branch: 'x', force: true })).toContain('git push --force-with-lease -u origin x');

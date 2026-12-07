@@ -174,8 +174,12 @@
         }
       </datalist>
       <div class="chips">
-        <button class="chip" [class.on]="!existing()" (click)="existing.set(false)">Nouvelle branche</button>
+        <button class="chip" [class.on]="!existing()" (click)="existing.set(false)" [disabled]="amend()">Nouvelle branche</button>
         <button class="chip" [class.on]="existing()" (click)="existing.set(true)">Branche existante</button>
+      </div>
+      <div class="chips">
+        <button class="chip" [class.on]="!amend()" (click)="setAmend(false)">Nouveau commit</button>
+        <button class="chip" [class.on]="amend()" (click)="setAmend(true)">Compléter le dernier commit (amend)</button>
       </div>
       <div class="row">
         <label class="grow">
@@ -183,8 +187,13 @@
           <input [attr.list]="existing() ? 'update-branches' : null" [ngModel]="branch()" (ngModelChange)="branch.set($event)" />
         </label>
         <label class="grow">
-          Message de commit
-          <input [ngModel]="message()" (ngModelChange)="message.set($event)" />
+          @if (amend()) {
+            Nouveau message (vide : garder l'actuel)
+            <input [ngModel]="amendMessage()" (ngModelChange)="amendMessage.set($event)" />
+          } @else {
+            Message de commit
+            <input [ngModel]="message()" (ngModelChange)="message.set($event)" />
+          }
         </label>
       </div>
       <div class="row">
@@ -194,7 +203,7 @@
         </label>
       </div>
 
-      @if (branch().trim() && message().trim() && rootPath.valid()) {
+      @if (branch().trim() && (amend() || message().trim()) && rootPath.valid()) {
         @if (!rootPath.path().trim()) {
           <p class="muted">Collez les scripts dans un terminal ouvert dans « {{ root()?.name }} » ou l'un de ses sous-dossiers.</p>
         }
@@ -209,6 +218,12 @@
           <p class="muted">La branche part de celle actuellement ouverte dans chaque projet.</p>
         }
         <p class="muted">Si un fichier modifié avait déjà des changements non commités, ils seront commités avec.</p>
+        @if (amend()) {
+          <p class="muted">
+            <span class="tag warn">attention</span> Le dernier commit de la branche est réécrit dans chaque projet. Vérifiez que c'est bien le vôtre, et non
+            un commit hérité de la branche principale. Il faudra ensuite un force-push.
+          </p>
+        }
         <app-script-view [script]="commitScript()" />
 
         <h3 class="sub">4.2 — Push</h3>
