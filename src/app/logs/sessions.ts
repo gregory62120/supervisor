@@ -5,7 +5,7 @@
  * Format attendu : `date|NIVEAU|identifiant|application|logger|message`.
  */
 export interface SessionFilter {
-  /** Message déclencheur. Le groupe 1 (facultatif) donne le type de la session. */
+  /** Message déclencheur. Le premier groupe capturé (facultatif) donne le type de la session. */
   trigger: RegExp;
   /** Rattachement des logs de l'application appelante quand elle n'a pas le même identifiant. */
   link?: CallLink;
@@ -15,9 +15,9 @@ export interface CallLink {
   /** Application appelante et application appelée (noms de l'outil). */
   from: string;
   to: string;
-  /** Message de l'appelant au moment de l'appel. */
+  /** Message de l'appelant au moment de l'appel ; le groupe 1 donne le service appelé. */
   call: RegExp;
-  /** Trace de l'appel reçu ; le groupe 1 donne l'heure de début de la requête. */
+  /** Trace de l'appel reçu ; groupe 1 : service appelé, groupe 2 : heure de début de la requête. */
   received: RegExp;
 }
 
@@ -79,7 +79,7 @@ export function buildSessions(events: SourceEvent[], filter: SessionFilter): Ses
   for (const line of parsed) {
     if (line.id && !types.has(line.id)) {
       const match = filter.trigger.exec(line.text);
-      if (match) types.set(line.id, match[1] ?? '');
+      if (match) types.set(line.id, match.slice(1).find(Boolean) ?? '');
     }
   }
 
@@ -131,7 +131,8 @@ function linkCallers(sessions: Map<string, Parsed[]>, parsed: Parsed[], link: Ca
     const received = lines.map((l) => (same(l.application, link.to) ? link.received.exec(l.text) : null)).find(Boolean);
     if (!received) continue;
     for (const call of calls) {
-      const deltaMs = toMs(received[1]) - toMs(call.time);
+      if (link.call.exec(call.text)![1] !== received[1]) continue;
+      const deltaMs = toMs(received[2]) - toMs(call.time);
       if (deltaMs >= MIN_DELTA_MS && deltaMs <= MAX_DELTA_MS) candidates.push({ call, id, deltaMs });
     }
   }
