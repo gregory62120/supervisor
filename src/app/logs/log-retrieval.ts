@@ -1,11 +1,12 @@
 import { DatePipe } from '@angular/common';
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, ElementRef, computed, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { buildFiles } from './aggregator-connection';
 import { LogAggregator } from './log-aggregator';
 import { DirEntry, FoundFile, LogStore, saveBlob } from './log-store';
 import { Session, SourceEvent, buildSessions, countUnlinkedCalls, sessionsToText } from './sessions';
 import { TOOLS } from './tools.config';
+import { extractXml, formatXml } from './xml';
 
 type Mode = 'auto' | 'manual';
 interface Crumb {
@@ -127,6 +128,26 @@ export class LogRetrieval {
     this.errorsOnly.set(false);
     this.openIds.set(new Set());
     this.limit.set(100);
+  }
+
+  private readonly xmlDialog = viewChild.required<ElementRef<HTMLDialogElement>>('xmlDialog');
+  protected readonly xml = signal<{ title: string; text: string } | null>(null);
+  protected readonly copyStatus = signal('');
+  protected readonly extractXml = extractXml;
+
+  protected showXml(title: string, xml: string) {
+    this.xml.set({ title, text: formatXml(xml) });
+    this.copyStatus.set('');
+    this.xmlDialog().nativeElement.showModal();
+  }
+
+  protected async copyXml() {
+    try {
+      await navigator.clipboard.writeText(this.xml()!.text);
+      this.copyStatus.set('✓ Copié');
+    } catch {
+      this.copyStatus.set('Copie refusée : sélectionnez le texte');
+    }
   }
 
   protected countOf(type: string) {

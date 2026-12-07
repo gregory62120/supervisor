@@ -102,3 +102,10 @@ h3.group { font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; 
 .lv-INFO .ll { color: #7fd1ae; }
 .lv-DEBUG .ll { color: #8a90b3; }
 .lv-DEBUG .lm { color: #9aa0c4; }
+.xml-open { padding: 0 .5rem; margin-right: .4rem; font-size: .7rem; border-radius: 6px; background: var(--accent); color: #fff; }
+.xml-dialog { width: min(960px, 92vw); max-height: 85vh; padding: 0; border: 0; border-radius: 16px; box-shadow: 0 20px 60px rgba(20, 24, 50, .35); }
+.xml-dialog[open] { display: flex; flex-direction: column; }
+.xml-dialog::backdrop { background: rgba(20, 24, 50, .55); }
+.xml-head { display: flex; gap: .6rem; align-items: center; padding: .8rem 1rem; }
+.xml-head strong { margin-right: auto; font-size: .9rem; }
+.xml-dialog pre { margin: 0; overflow: auto; background: #14172a; color: #d8dcf0; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1rem; }
