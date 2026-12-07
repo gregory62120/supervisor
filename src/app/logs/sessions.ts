@@ -7,6 +7,18 @@
 export interface SessionFilter {
   /** Message déclencheur. Le groupe 1 (facultatif) donne le type de la session. */
   trigger: RegExp;
+  /** Rattachement des logs de l'application appelante quand elle n'a pas le même identifiant. */
+  link?: CallLink;
+}
+
+export interface CallLink {
+  /** Application appelante et application appelée (noms de l'outil). */
+  from: string;
+  to: string;
+  /** Message de l'appelant au moment de l'appel. */
+  call: RegExp;
+  /** Trace de l'appel reçu ; le groupe 1 donne l'heure de début de la requête. */
+  received: RegExp;
 }
 
 export interface SourceEvent {
@@ -33,6 +45,8 @@ export interface Session {
   startMs: number;
   lines: SessionLine[];
   errors: number;
+  /** Présent si l'appelant a été rattaché par l'heure : écart entre l'appel et sa réception. */
+  link?: { deltaMs: number; ambiguous: boolean };
 }
 
 const LINE = /^([^|]*)\|([A-Z]+)\|([^|]*)\|([^|]*)\|([^|]*)\|([\s\S]*)$/;
@@ -78,6 +92,8 @@ export function buildSessions(events: SourceEvent[], filter: SessionFilter): Ses
     }
   }
 
+  const links = filter.link ? linkCallers(byId, parsed, filter.link) : new Map<string, Session['link']>();
+
   return [...byId.entries()]
     .map(([id, lines]) => {
       lines.sort((a, b) => a.timestampMs - b.timestampMs || a.seq - b.seq);
@@ -88,9 +104,69 @@ export function buildSessions(events: SourceEvent[], filter: SessionFilter): Ses
         startMs: lines[0].timestampMs,
         lines: lines.map(({ time, level, application, logger, text, raw }) => ({ time, level, application, logger, text, raw })),
         errors: lines.filter((l) => l.level === 'ERROR' || l.level === 'FATAL').length,
+        link: links.get(id),
       };
     })
     .sort((a, b) => a.startMs - b.startMs);
+}
+
+// Tolérance entre l'appel et sa réception : latence réseau et petit décalage d'horloge entre serveurs.
+const MIN_DELTA_MS = -2000;
+const MAX_DELTA_MS = 5000;
+const CLOSE_MS = 500;
+
+const toMs = (time: string) => Date.parse(time.trim().replace(' ', 'T').replace(',', '.'));
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Chaque appel est rattaché à la session reçue au moment le plus proche (une seule fois chacun).
+ * Les lignes de l'appelant portant l'identifiant de l'appel rejoignent alors la session.
+ */
+function linkCallers(sessions: Map<string, Parsed[]>, parsed: Parsed[], link: CallLink) {
+  const calls = parsed.filter((l) => same(l.application, link.from) && link.call.test(l.text) && !sessions.has(l.id));
+  const candidates: { call: Parsed; id: string; deltaMs: number }[] = [];
+  for (const [id, lines] of sessions) {
+    // Même identifiant des deux côtés : le lien est déjà fait.
+    if (lines.some((l) => same(l.application, link.from))) continue;
+    const received = lines.map((l) => (same(l.application, link.to) ? link.received.exec(l.text) : null)).find(Boolean);
+    if (!received) continue;
+    for (const call of calls) {
+      const deltaMs = toMs(received[1]) - toMs(call.time);
+      if (deltaMs >= MIN_DELTA_MS && deltaMs <= MAX_DELTA_MS) candidates.push({ call, id, deltaMs });
+    }
+  }
+  candidates.sort((a, b) => Math.abs(a.deltaMs) - Math.abs(b.deltaMs));
+
+  const links = new Map<string, Session['link']>();
+  const used = new Set<Parsed>();
+  const owners = new Map<string, { id: string; call: Parsed }[]>();
+  for (const { call, id, deltaMs } of candidates) {
+    if (links.has(id) || used.has(call)) continue;
+    used.add(call);
+    // Incertain seulement si un autre rapprochement était presque aussi bon.
+    const rivals = candidates.filter((c) => (c.call === call) !== (c.id === id) && Math.abs(c.deltaMs) - Math.abs(deltaMs) < CLOSE_MS);
+    links.set(id, { deltaMs, ambiguous: rivals.length > 0 });
+    const list = owners.get(call.id) ?? [];
+    list.push({ id, call });
+    owners.set(call.id, list);
+  }
+
+  // Un même identifiant appelant peut couvrir plusieurs appels : chaque ligne va à l'appel le plus proche.
+  for (const line of parsed) {
+    if (!same(line.application, link.from)) continue;
+    const list = line.id ? owners.get(line.id) : [...owners.values()].flat().filter((o) => o.call === line);
+    if (!list?.length) continue;
+    const distance = (o: { call: Parsed }) => Math.abs(line.timestampMs - o.call.timestampMs);
+    sessions.get(list.reduce((best, o) => (distance(o) < distance(best) ? o : best)).id)!.push(line);
+  }
+  return links;
+}
+
+/** Nombre d'appels de l'appelant qui n'ont été rattachés à aucune session. */
+export function countUnlinkedCalls(events: SourceEvent[], sessions: Session[], link: CallLink): number {
+  const isCall = (application: string, raw: string) => same(application, link.from) && link.call.test(raw);
+  const linked = sessions.reduce((n, s) => n + s.lines.filter((l) => isCall(l.application, l.raw)).length, 0);
+  return events.filter((e) => isCall(e.application, e.raw)).length - linked;
 }
 
 /** Toutes les lignes des sessions, au format d'origine, dans l'ordre chronologique. */
