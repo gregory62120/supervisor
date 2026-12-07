@@ -1,4 +1,5 @@
-import { buildSessions, sessionsToText, SourceEvent } from './sessions';
+import { buildSessions, countUnlinkedCalls, sessionsToText, SourceEvent } from './sessions';
+import { TOOLS } from './tools.config';
 
 const filter = { trigger: /Start Authentification Session with Type: (DYN|TFA)\b/ };
 const ev = (application: string, seq: number, raw: string): SourceEvent => ({
@@ -33,5 +34,34 @@ describe('buildSessions', () => {
     expect(text.split('\n').filter((l) => l.startsWith('2026'))).toHaveLength(4);
     expect(text).toContain('\tat Foo.bar');
     expect(text).not.toContain('OOB');
+  });
+});
+
+describe('lien front / back', () => {
+  const filter = TOOLS[0].filter!;
+  const front = 'secure-protocol-application';
+  const call = (id: string, time: string) =>
+    ev(front, 1, `2026-11-02 ${time}|INFO|${id}|SPA|c.A|Creating POST request for api=[BICEI] url=[https://h/bicei-api/v1/secure-protocol/start-auth]`);
+  const back = [
+    ev('bicei-api', 2, '2026-11-02 16:03:07.516|INFO|back1|BICEI-API|c.S|Start Authentification Session with Type: OOB'),
+    ev('bicei-api', 3, '2026-11-02 16:03:16.841|INFO|back1|BICEI-API|c.F|HttpTrace appCode=[BICEI-API] url=[/bicei-api/v1/secure-protocol/start-auth] status=[200] date=[2026-11-02T16:03:06.928] timeTakenMs=[9636]'),
+  ];
+
+  it("rattache les lignes du front par l'heure de l'appel", () => {
+    const events = [
+      ...back,
+      call('f1', '16:03:06.900'),
+      ev(front, 4, '2026-11-02 16:03:17.000|ERROR|f1|SPA|c.A|Réponse en erreur'),
+      call('f2', '16:20:00.000'),
+    ];
+    const [session] = buildSessions(events, filter);
+    expect(session.lines.map((l) => l.application)).toEqual([front, 'bicei-api', 'bicei-api', front]);
+    expect(session.link).toEqual({ deltaMs: 28, ambiguous: false });
+    expect(session.errors).toBe(1);
+    expect(countUnlinkedCalls(events, [session], filter.link!)).toBe(1);
+  });
+
+  it('signale un lien incertain quand deux appels sont proches', () => {
+    expect(buildSessions([...back, call('f1', '16:03:06.900'), call('f2', '16:03:06.500')], filter)[0].link?.ambiguous).toBe(true);
   });
 });

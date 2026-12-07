@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { buildFiles } from './aggregator-connection';
 import { LogAggregator } from './log-aggregator';
 import { DirEntry, FoundFile, LogStore, saveBlob } from './log-store';
-import { Session, SourceEvent, buildSessions, sessionsToText } from './sessions';
+import { Session, SourceEvent, buildSessions, countUnlinkedCalls, sessionsToText } from './sessions';
 import { TOOLS } from './tools.config';
 
 type Mode = 'auto' | 'manual';
@@ -20,6 +20,8 @@ interface Retrieved {
 }
 interface AppResult {
   application: string;
+  /** Environnement lu (vide si l'application n'existe dans aucun des environnements choisis). */
+  env: string;
   status: 'ok' | 'absent' | 'empty' | 'error';
   message?: string;
   /** Nombre de lignes lues pour cette application. */
@@ -44,7 +46,8 @@ export class LogRetrieval {
 
   // Mode automatique : environnements fournis par logAggregator
   protected readonly urlInput = signal(this.aggregator.url());
-  protected readonly envId = signal('');
+  protected readonly envIds = signal<ReadonlySet<string>>(new Set());
+  protected readonly unlinked = signal(0);
   protected readonly tools = TOOLS;
   protected readonly toolId = signal(TOOLS[0].id);
   protected readonly tool = computed(() => TOOLS.find((t) => t.id === this.toolId()) ?? TOOLS[0]);
@@ -69,7 +72,8 @@ export class LogRetrieval {
     }
     return [...groups].map(([name, items]) => ({ name, items }));
   });
-  protected readonly env = computed(() => this.aggregator.sources().find((s) => s.id === this.envId()));
+  protected readonly envs = computed(() => this.aggregator.sources().filter((s) => this.envIds().has(s.id)));
+  protected readonly envNames = computed(() => this.envs().map((e) => e.name).join(', '));
   protected readonly retrievedFiles = computed(() => this.results()?.flatMap((r) => r.files) ?? []);
 
   // Mode manuel : navigation dans un dossier de serveur monté
@@ -103,8 +107,10 @@ export class LogRetrieval {
     this.aggregator.connect(this.urlInput().trim() || undefined);
   }
 
-  protected chooseEnv(id: string) {
-    this.envId.set(id);
+  protected toggleEnv(id: string) {
+    const next = new Set(this.envIds());
+    if (!next.delete(id)) next.add(id);
+    this.envIds.set(next);
     this.clearResults();
   }
 
@@ -116,6 +122,7 @@ export class LogRetrieval {
   private clearResults() {
     this.results.set(null);
     this.sessions.set([]);
+    this.unlinked.set(0);
     this.typeFilter.set('');
     this.errorsOnly.set(false);
     this.openIds.set(new Set());
@@ -134,45 +141,52 @@ export class LogRetrieval {
 
   protected downloadSessions() {
     const text = sessionsToText(this.visibleSessions());
-    saveBlob(`${this.tool().name}-${this.env()?.name ?? 'env'}-${this.date()}.log`.replace(/[\\/:*?"<>|\s]+/g, '_'), new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    saveBlob(`${this.tool().name}-${this.envs().map((e) => e.name).join('+') || 'env'}-${this.date()}.log`.replace(/[\\/:*?"<>|\s]+/g, '_'), new Blob([text], { type: 'text/plain;charset=utf-8' }));
   }
 
   /** Récupère, via logAggregator, les logs de chaque application de l'outil pour l'environnement choisi. */
   protected retrieve() {
     return this.run(async () => {
-      const env = this.env();
-      if (!env) return;
+      const envs = this.envs();
+      if (!envs.length) return;
       const results: AppResult[] = [];
       const collected: SourceEvent[] = [];
       this.clearResults();
       const filter = this.tool().filter;
       for (const application of this.tool().applications) {
-        const project = env.applications.find((a) => a.toLowerCase() === application.toLowerCase());
-        if (!project) {
-          results.push({ application, status: 'absent', count: 0, files: [] });
-          continue;
-        }
-        this.progress.set(`${application} : lecture…`);
-        try {
-          const events = await this.aggregator.fetchEvents({ sourceId: env.id, project, date: this.date() }, (n) =>
-            this.progress.set(`${application} : ${n.toLocaleString('fr-FR')} lignes`),
-          );
-          for (const e of events) collected.push({ application, timestampMs: e.timestampMs, seq: e.seq, raw: e.raw });
-          const files = filter
-            ? []
-            : buildFiles(events).map((f) => {
-                const blob = new Blob([f.text], { type: 'text/plain;charset=utf-8' });
-                return { name: f.name, lines: f.lines, size: blob.size, blob };
-              });
-          results.push({ application, status: events.length ? 'ok' : 'empty', count: events.length, files });
-        } catch (e) {
-          results.push({ application, status: 'error', message: e instanceof Error ? e.message : String(e), count: 0, files: [] });
+        // Chaque application est lue dans tous les environnements choisis qui la contiennent (back et front).
+        const found = envs.flatMap((env) => {
+          const project = env.applications.find((a) => a.toLowerCase() === application.toLowerCase());
+          return project ? [{ env, project }] : [];
+        });
+        if (!found.length) results.push({ application, env: '', status: 'absent', count: 0, files: [] });
+        for (const { env, project } of found) {
+          const label = `${application} (${env.name})`;
+          this.progress.set(`${label} : lecture…`);
+          try {
+            const events = await this.aggregator.fetchEvents({ sourceId: env.id, project, date: this.date() }, (n) =>
+              this.progress.set(`${label} : ${n.toLocaleString('fr-FR')} lignes`),
+            );
+            for (const e of events) collected.push({ application, timestampMs: e.timestampMs, seq: e.seq, raw: e.raw });
+            const files = filter
+              ? []
+              : buildFiles(events).map((f) => {
+                  const blob = new Blob([f.text], { type: 'text/plain;charset=utf-8' });
+                  // Deux environnements peuvent avoir des fichiers de même nom.
+                  const name = found.length > 1 ? `${env.id}-${f.name}` : f.name;
+                  return { name, lines: f.lines, size: blob.size, blob };
+                });
+            results.push({ application, env: env.name, status: events.length ? 'ok' : 'empty', count: events.length, files });
+          } catch (e) {
+            results.push({ application, env: env.name, status: 'error', message: e instanceof Error ? e.message : String(e), count: 0, files: [] });
+          }
         }
       }
       this.results.set(results);
       if (filter) {
         // Seules les sessions repérées par le filtre sont conservées : rien n'est téléchargé d'office.
         this.sessions.set(buildSessions(collected, filter));
+        if (filter.link) this.unlinked.set(countUnlinkedCalls(collected, this.sessions(), filter.link));
       } else {
         await this.saveAll(results.flatMap((r) => r.files));
       }

@@ -32,11 +32,12 @@
       </div>
 
       @if (aggregator.state() === 'connected') {
+        <p class="muted">Vous pouvez en choisir plusieurs, par exemple le front et le back.</p>
         @for (g of groups(); track g.name) {
           <h3 class="group">{{ g.name }}</h3>
           <div class="chips">
             @for (e of g.items; track e.id) {
-              <button class="chip" [class.on]="e.id === envId()" (click)="chooseEnv(e.id)">{{ e.name }}</button>
+              <button class="chip" [class.on]="envIds().has(e.id)" [attr.aria-pressed]="envIds().has(e.id)" (click)="toggleEnv(e.id)">{{ e.name }}</button>
             }
           </div>
         }
@@ -66,7 +67,7 @@
       </details>
     </section>
 
-    @if (env()) {
+    @if (envs().length) {
       <section class="card">
         <div class="card-head">
           <span class="step">2</span>
@@ -104,15 +105,15 @@
             <span class="step">✓</span>
             <div>
               <h2>Sessions {{ tool().name }}</h2>
-              <p>{{ sessions().length }} session(s) pour {{ env()?.name }} le {{ date() }}.</p>
+              <p>{{ sessions().length }} session(s) pour {{ envNames() }} le {{ date() }}.</p>
             </div>
           </div>
           <ul class="reads">
-            @for (r of res; track r.application) {
+            @for (r of res; track r.application + r.env) {
               <li>
-                <strong>{{ r.application }}</strong> :
+                <strong>{{ r.application }}</strong> {{ r.env && '(' + r.env + ')' }} :
                 @switch (r.status) {
-                  @case ('absent') { absente de cet environnement }
+                  @case ('absent') { absente des environnements choisis }
                   @case ('empty') { aucun log ce jour-là }
                   @case ('error') { <span class="tag warn">erreur</span> {{ r.message }} }
                   @default { {{ r.count.toLocaleString('fr-FR') }} lignes lues }
@@ -120,6 +121,9 @@
               </li>
             }
           </ul>
+          @if (unlinked()) {
+            <p class="muted"><span class="tag warn">attention</span> {{ unlinked() }} appel(s) start-auth du front sans session correspondante côté back.</p>
+          }
 
           @if (sessions().length) {
             <div class="toolbar">
@@ -144,6 +148,9 @@
                   <span class="tag">{{ s.type }}</span>
                   <code class="sid">{{ s.id.slice(0, 8) }}</code>
                   <span class="muted-inline">{{ s.lines.length }} lignes</span>
+                  @if (s.link; as link) {
+                    <span class="tag" [class.warn]="link.ambiguous">{{ link.ambiguous ? 'lien incertain' : 'lié par l’heure' }} ({{ link.deltaMs }} ms)</span>
+                  }
                   @if (s.errors) {<span class="tag warn">{{ s.errors }} erreur(s)</span>}
                 </button>
                 @if (openIds().has(s.id)) {
@@ -173,14 +180,14 @@
             <span class="step">✓</span>
             <div>
               <h2>Résultat</h2>
-              <p>{{ retrievedFiles().length }} fichier(s) pour {{ env()?.name }} le {{ date() }}.</p>
+              <p>{{ retrievedFiles().length }} fichier(s) pour {{ envNames() }} le {{ date() }}.</p>
             </div>
           </div>
-          @for (r of res; track r.application) {
-            <h3>{{ r.application }}</h3>
+          @for (r of res; track r.application + r.env) {
+            <h3>{{ r.application }} {{ r.env && '(' + r.env + ')' }}</h3>
             @switch (r.status) {
               @case ('absent') {
-                <p class="muted">Cette application n'existe pas dans cet environnement.</p>
+                <p class="muted">Cette application n'existe dans aucun des environnements choisis.</p>
               }
               @case ('empty') {
                 <p class="muted">Aucun log ce jour-là.</p>
