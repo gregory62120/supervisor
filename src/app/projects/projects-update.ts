@@ -38,6 +38,9 @@ export class ProjectsUpdate {
   protected readonly message = signal('chore: mise à jour');
   protected readonly existing = signal(false);
   protected readonly force = signal(false);
+  protected readonly amend = signal(false);
+  /** Nouveau message lors d'un amend ; vide : on garde celui du commit. */
+  protected readonly amendMessage = signal('');
   protected readonly target = signal('');
   protected readonly title = signal('');
   protected readonly mrMethod = signal<'glab' | 'browser'>('browser');
@@ -148,7 +151,8 @@ export class ProjectsUpdate {
       ...this.location(),
       branch: this.branch().trim(),
       existing: this.existing(),
-      message: this.message().trim(),
+      amend: this.amend(),
+      message: (this.amend() ? this.amendMessage() : this.message()).trim(),
     }),
   );
   protected readonly pushScript = computed(() =>
@@ -159,11 +163,18 @@ export class ProjectsUpdate {
       ...this.location(),
       branch: this.branch().trim(),
       target: this.target().trim(),
-      title: this.title().trim() || this.message().trim(),
+      title: this.title().trim() || (this.amend() && this.amendMessage().trim()) || this.message().trim(),
       method: this.mrMethod(),
     }),
   );
   protected readonly knownBranches = computed(() => [...new Set(this.projects().flatMap((p) => [...p.local, ...p.remote]))].sort());
+
+  /** Un amend vise une branche qui a déjà son commit, et réécrit l'historique : force-push proposé. */
+  protected setAmend(amend: boolean) {
+    this.amend.set(amend);
+    this.force.set(amend);
+    if (amend) this.existing.set(true);
+  }
 
   protected currentBranch(path: string) {
     return this.projects().find((p) => p.path === path)?.current ?? 'branche inconnue';

@@ -127,6 +127,9 @@ export interface CommitOptions extends Location {
   branch: string;
   /** La branche existe déjà : on s'y place au lieu de la créer. */
   existing: boolean;
+  /** Complète le dernier commit de la branche au lieu d'en créer un. */
+  amend?: boolean;
+  /** Avec `amend`, vide : le message du commit est conservé. */
   message: string;
 }
 
@@ -135,7 +138,7 @@ export function buildCommitScript(shell: Shell, projects: GitProject[], o: Commi
   return render(shell, o, projects, [
     o.existing ? ['git', 'switch', o.branch] : ['git', 'switch', '-c', o.branch],
     ['git', 'add', '--', FILES],
-    ['git', 'commit', '-m', o.message, '--', FILES],
+    ['git', 'commit', ...(o.amend ? ['--amend'] : []), ...(o.amend && !o.message ? ['--no-edit'] : ['-m', o.message]), '--', FILES],
   ]);
 }
 
