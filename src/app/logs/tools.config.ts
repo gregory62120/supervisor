@@ -20,6 +20,14 @@ export const TOOLS: Tool[] = [
     name: '3DS',
     applications: ['secure-protocol-application', 'bicei-api'],
     // Une session 3DS commence par « Start Authentification Session with Type: DYN|TFA|OOB ».
-    filter: { trigger: /Start Authentification Session with Type: (DYN|TFA|OOB)\b/ },
+    filter: {
+      trigger: /Start Authentification Session with Type: (DYN|TFA|OOB)\b/,
+      link: {
+        from: 'secure-protocol-application',
+        to: 'bicei-api',
+        call: /Creating POST request for api=\[BICEI[^\]]*\].*\/start-auth\b/,
+        received: /HttpTrace .*url=\[[^\]]*\/start-auth\] .*date=\[([^\]]+)\]/,
+      },
+    },
   },
 ];
