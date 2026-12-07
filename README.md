@@ -18,8 +18,22 @@ La page « Analyse log » lit les logs via logAggregator, qui doit tourner sur v
 
 Pour utiliser le site publié sur GitHub Pages (<https://gregory62120.github.io/supervisor/>), autorisez son adresse au démarrage, depuis le dossier de logAggregator :
 
+macOS / Linux :
+
 ```bash
 LOG_AGGREGATOR_ALLOWED_ORIGINS=https://gregory62120.github.io ./start.sh
+```
+
+Windows, PowerShell :
+
+```powershell
+$env:LOG_AGGREGATOR_ALLOWED_ORIGINS="https://gregory62120.github.io"; .\start.cmd
+```
+
+Windows, invite de commandes (cmd) :
+
+```bat
+set "LOG_AGGREGATOR_ALLOWED_ORIGINS=https://gregory62120.github.io" && start.cmd
 ```
 
 L'adresse s'écrit sans `/supervisor` ni `/` final. Sans cette variable, logAggregator refuse la connexion (`403 Forbidden`). Si le navigateur demande l'accès au réseau local, acceptez.
