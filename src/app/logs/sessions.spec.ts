@@ -61,6 +61,16 @@ describe('lien front / back', () => {
     expect(countUnlinkedCalls(events, [session], filter.link!)).toBe(1);
   });
 
+  it('fait de verify-factors une session, liée au seul appel du même service', () => {
+    const events = [
+      ev('bicei-api', 2, '2026-11-02 16:27:55.877|INFO|v1|BICEI-API|c.F|HttpTrace client=[X] url=[/bicei-api/v1/secure-protocol/verify-factors] status=[200] date=[2026-11-02T16:27:55.227] timeTakenMs=[384]'),
+      call('autre', '16:27:55.220'),
+      ev(front, 3, '2026-11-02 16:27:55.100|INFO|f9|SPA|c.A|Creating POST request for api=[BICEI] url=[https://h/bicei-api/v1/secure-protocol/verify-factors]'),
+    ];
+    const [session] = buildSessions(events, filter);
+    expect([session.type, session.link?.deltaMs, session.lines.length]).toEqual(['verify-factors', 127, 2]);
+  });
+
   it('signale un lien incertain quand deux appels sont proches', () => {
     expect(buildSessions([...back, call('f1', '16:03:06.900'), call('f2', '16:03:06.500')], filter)[0].link?.ambiguous).toBe(true);
   });
