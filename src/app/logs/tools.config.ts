@@ -23,6 +23,15 @@ export const TOOLS: Tool[] = [
     filter: {
       // verify-factors est une requête à part, sans ligne « Start… » : sa trace de réception la désigne.
       trigger: /Start Authentification Session with Type: (DYN|TFA|OOB)\b|HttpTrace .*url=\[[^\]]*\/(verify-factors)\]/,
+      // Les appels à Nexi partent d'un traitement asynchrone sans identifiant de requête : on les rattache
+      // par l'heure à la dernière session OOB (appels repris toutes les ~10 s tant que la transaction n'est pas validée).
+      background: {
+        application: 'bicei-api',
+        start: /NEXI_CALL_START correlationId=(\S+)/,
+        end: /NEXI_CALL_(?:SUCCESS|FAILURE) correlationId=(\S+)/,
+        sessionTypes: ['OOB'],
+        maxDelayMs: 10 * 60 * 1000,
+      },
       link: {
         from: 'secure-protocol-application',
         to: 'bicei-api',

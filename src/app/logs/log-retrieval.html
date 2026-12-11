@@ -89,8 +89,13 @@
         <div class="row go">
           <label>
             Jour
-            <input type="date" [ngModel]="date()" (ngModelChange)="date.set($event)" name="date" required />
+            <input type="date" [ngModel]="date()" (ngModelChange)="setDate($event)" name="date" required />
           </label>
+          @if (tool().filter) {
+            <button class="chip live" [class.on]="live()" (click)="toggleLive()" [attr.aria-pressed]="live()" title="Suit les logs en direct, sans cliquer sur le bouton">
+              {{ live() ? '⏺ Temps réel activé' : '⏺ Temps réel' }}
+            </button>
+          }
           <button class="primary big" (click)="retrieve()" [disabled]="loading() || !date()">
             {{ loading() ? (progress() || 'Récupération…') : (tool().filter ? '🔎 Afficher les logs ' : '⬇ Récupérer les logs ') + tool().name }}
           </button>
@@ -106,6 +111,13 @@
             <div>
               <h2>Sessions {{ tool().name }}</h2>
               <p>{{ sessions().length }} session(s) pour {{ envNames() }} le {{ date() }}.</p>
+              @if (live()) {
+                <p class="live-status" [class.down]="!liveState().connected">
+                  <span class="dot"></span>
+                  {{ liveState().connected ? 'En direct' : 'Connexion au flux…' }}
+                  @if (liveState().received) { — {{ liveState().received }} nouvelle(s) ligne(s), dernière à {{ liveState().last }} }
+                </p>
+              }
             </div>
           </div>
           <ul class="reads">
@@ -154,6 +166,69 @@
                   @if (s.errors) {<span class="tag warn">{{ s.errors }} erreur(s)</span>}
                 </button>
                 @if (openIds().has(s.id)) {
+                  @if (diagram(s.lines); as g) {
+                    <svg class="flow" [attr.viewBox]="'0 0 ' + g.d.width + ' ' + g.d.height" role="img" aria-label="Schéma des interactions">
+                      <defs>
+                        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker>
+                      </defs>
+                      <rect class="f-client" [attr.x]="g.d.client.x" [attr.y]="g.d.client.y" [attr.width]="g.d.client.w" [attr.height]="g.d.client.h" rx="12"/>
+                      <text class="f-title" [attr.x]="g.d.client.x + g.d.client.w / 2" [attr.y]="g.d.client.y + 36" text-anchor="middle">Client</text>
+                      <rect class="f-team" [attr.x]="g.d.team.x" [attr.y]="g.d.team.y" [attr.width]="g.d.team.w" [attr.height]="g.d.team.h" rx="18"/>
+                      <text class="f-team-label" [attr.x]="g.d.team.x + 18" [attr.y]="g.d.team.y + 26">ÉQUIPE 3DS</text>
+                      <line class="f-arrow" [attr.x1]="g.d.client.x + g.d.client.w" [attr.y1]="g.d.front.y + 30" [attr.x2]="g.d.front.x" [attr.y2]="g.d.front.y + 30" marker-end="url(#arr)"/>
+                      <rect class="f-app" [class.err]="g.d.failed.front" [class.off]="!g.flow.hasFront" [attr.x]="g.d.front.x" [attr.y]="g.d.front.y" [attr.width]="g.d.front.w" [attr.height]="g.d.front.h" rx="12"/>
+                      <text class="f-app-name" [attr.x]="g.d.front.x + g.d.front.w / 2" [attr.y]="g.d.front.y + 28" text-anchor="middle">secure-protocol-application</text>
+                      <text class="f-sub" [attr.x]="g.d.front.x + g.d.front.w / 2" [attr.y]="g.d.front.y + 46" text-anchor="middle">{{ g.flow.hasFront ? 'front 3DS' : 'front 3DS · pas de logs' }}</text>
+                      <rect class="f-app" [class.err]="g.d.failed.back" [attr.x]="g.d.back.x" [attr.y]="g.d.back.y" [attr.width]="g.d.back.w" [attr.height]="g.d.back.h" rx="12"/>
+                      <text class="f-app-name" [attr.x]="g.d.back.x + g.d.back.w / 2" [attr.y]="g.d.back.y + 28" text-anchor="middle">bicei-api</text>
+                      <text class="f-sub" [attr.x]="g.d.back.x + g.d.back.w / 2" [attr.y]="g.d.back.y + 46" text-anchor="middle">back</text>
+                      @if (g.d.appErrors.back; as e) {<text class="f-err" [attr.x]="g.d.back.x + g.d.back.w / 2" [attr.y]="g.d.back.y + 82" text-anchor="middle">{{ e }}</text><text class="f-err sm" [attr.x]="g.d.back.x + g.d.back.w / 2" [attr.y]="g.d.back.y + 97" text-anchor="middle">{{ g.d.appErrorMsg.back }}</text>}
+                      @if (g.d.appErrors.front; as e) {<text class="f-err" [attr.x]="g.d.front.x + g.d.front.w / 2" [attr.y]="g.d.front.y - 8" text-anchor="middle">{{ e }} {{ g.d.appErrorMsg.front }}</text>}
+                      <line class="f-arrow" [class.err]="g.d.failed.back" [attr.x1]="g.d.front.x + 40" [attr.y1]="g.d.front.y + g.d.front.h" [attr.x2]="g.d.back.x + 40" [attr.y2]="g.d.back.y" marker-end="url(#arr)"/>
+                      @for (st of g.flow.steps; track st.n) {
+                        @if (st.to === 'BACK') {
+                          <g>
+                            <rect class="f-badge" [attr.x]="g.d.front.x + 52" [attr.y]="g.d.front.y + g.d.front.h + 6" width="150" height="18" rx="9"/>
+                            <text class="f-badge-text" [attr.x]="g.d.front.x + 127" [attr.y]="g.d.front.y + g.d.front.h + 19" text-anchor="middle">{{ st.n }} · {{ st.label }}</text>
+                          </g>
+                        }
+                      }
+                      @for (e of g.d.edges; track $index) {
+                        <path class="f-edge k-{{ e.kind }}" [class.err]="e.error" [attr.d]="e.d" marker-end="url(#arr)"/>
+                      }
+                      @for (x of g.d.externals; track x.ext.id) {
+                        <rect class="f-ext k-{{ x.ext.kind }}" [class.err]="x.ext.errorCount > 0" [attr.x]="x.x" [attr.y]="x.y" [attr.width]="x.w" [attr.height]="x.h" rx="12"/>
+                        <text class="f-ext-name k-{{ x.ext.kind }}" [attr.x]="x.x + 16" [attr.y]="x.y + 24">{{ x.ext.name }}</text>
+                        <text class="f-sub" [attr.x]="x.x + 16" [attr.y]="x.y + 42">{{ x.ext.protocol }} · {{ x.ext.count }} appel(s)</text>
+                        <text class="f-sub" [attr.x]="x.x + 16" [attr.y]="x.y + 58">{{ x.label.length > 40 ? x.label.slice(0, 39) + '…' : x.label }}</text>
+                        @if (x.ext.errorCount) {
+                          <text class="f-err" [attr.x]="x.x + 16" [attr.y]="x.y + 78">⚠ {{ x.ext.errorCount }} erreur(s)</text>
+                          <text class="f-err sm" [attr.x]="x.x + 16" [attr.y]="x.y + 93">{{ x.error.length > 46 ? x.error.slice(0, 45) + '…' : x.error }}</text>
+                        }
+                      }
+                      @for (e of g.d.edges; track $index) {
+                        <rect class="f-badge k-{{ e.kind }}" [class.err]="e.error" [attr.x]="e.lx - e.lw / 2" [attr.y]="e.ly - 10" [attr.width]="e.lw" height="20" rx="10"/>
+                        <text class="f-badge-text" [attr.x]="e.lx" [attr.y]="e.ly + 4" text-anchor="middle">{{ e.text }}{{ e.error ? ' ⚠' : '' }}</text>
+                      }
+                    </svg>
+                    @if (exchangeSteps(g.flow.steps); as ex) {
+                      @if (ex.length) {
+                        <div class="exchanges">
+                          <strong class="ex-title">Échanges (hors base de données)</strong>
+                          @for (st of ex; track st.n) {
+                            <button class="ex" [class.ko]="st.errors > 0" [disabled]="!hasExchange(st)" (click)="showExchange(st)">
+                              <b class="ex-n">{{ st.n }}</b>
+                              <span class="ex-time">{{ st.time }}</span>
+                              <span class="ex-name">{{ st.name }}</span>
+                              <code class="ex-label">{{ st.label }}</code>
+                              @if (st.status) {<span class="ex-status">{{ st.status }}</span>}
+                              @if (st.request || st.response) {<span class="ex-json">{{ '{ }' }}</span>}
+                            </button>
+                          }
+                        </div>
+                      }
+                    }
+                  }
                   <div class="lines">
                     @for (l of s.lines; track $index) {
                       <div class="line lv-{{ l.level }}">
