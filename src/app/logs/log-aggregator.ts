@@ -1,5 +1,5 @@
 import { Injectable, signal } from '@angular/core';
-import { AggregatorConnection, AggregatorSource, DEFAULT_AGGREGATOR_URL, Selection } from './aggregator-connection';
+import { AggregatorConnection, AggregatorEvent, AggregatorSource, DEFAULT_AGGREGATOR_URL, Selection } from './aggregator-connection';
 
 const URL_KEY = 'supervisor.aggregatorUrl';
 
@@ -38,5 +38,11 @@ export class LogAggregator {
   fetchEvents(selection: Selection, onProgress?: (count: number) => void) {
     if (!this.connection) throw new Error('logAggregator non connecté');
     return this.connection.fetchEvents(selection, onProgress);
+  }
+
+  /** Suit un flux en direct ; retourne la fonction d'arrêt. */
+  follow(selection: Selection, onEvents: (events: AggregatorEvent[]) => void, onState?: (connected: boolean) => void) {
+    if (!this.connection) throw new Error('logAggregator non connecté');
+    return this.connection.follow(selection, onEvents, onState);
   }
 }

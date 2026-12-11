@@ -9,6 +9,21 @@ export interface SessionFilter {
   trigger: RegExp;
   /** Rattachement des logs de l'application appelante quand elle n'a pas le même identifiant. */
   link?: CallLink;
+  /** Rattachement par l'heure des traitements asynchrones qui n'ont pas d'identifiant de requête. */
+  background?: BackgroundLink;
+}
+
+export interface BackgroundLink {
+  /** Application qui exécute le traitement. */
+  application: string;
+  /** Début d'un appel ; le groupe 1 identifie l'appel (ex. correlationId). */
+  start: RegExp;
+  /** Fin du même appel ; le groupe 1 porte le même identifiant. */
+  end: RegExp;
+  /** Types de session qui déclenchent ces appels (ex. OOB). */
+  sessionTypes: string[];
+  /** Délai maximal entre le début de la session et l'appel. */
+  maxDelayMs: number;
 }
 
 export interface CallLink {
@@ -93,6 +108,7 @@ export function buildSessions(events: SourceEvent[], filter: SessionFilter): Ses
   }
 
   const links = filter.link ? linkCallers(byId, parsed, filter.link) : new Map<string, Session['link']>();
+  if (filter.background) linkBackground(byId, parsed, types, filter.background);
 
   return [...byId.entries()]
     .map(([id, lines]) => {
@@ -161,6 +177,43 @@ function linkCallers(sessions: Map<string, Parsed[]>, parsed: Parsed[], link: Ca
     sessions.get(list.reduce((best, o) => (distance(o) < distance(best) ? o : best)).id)!.push(line);
   }
   return links;
+}
+
+const BACKGROUND_TAIL_MS = 50;
+const BACKGROUND_NO_END_MS = 30000;
+
+/**
+ * Un traitement asynchrone (sans identifiant) est rattaché à la dernière session du bon type
+ * démarrée avant lui, dans le délai autorisé. Toutes les lignes sans identifiant de l'application
+ * pendant l'appel (de son début à sa fin) le suivent : requête SOAP, SQL, erreurs…
+ */
+function linkBackground(sessions: Map<string, Parsed[]>, parsed: Parsed[], types: Map<string, string>, bg: BackgroundLink) {
+  const lines = parsed.filter((l) => !l.id && same(l.application, bg.application));
+  const starts = new Map<string, Parsed>();
+  const ends = new Map<string, Parsed>();
+  for (const l of lines) {
+    const s = bg.start.exec(l.text);
+    if (s && !starts.has(s[1])) starts.set(s[1], l);
+    const e = bg.end.exec(l.text);
+    if (e && !ends.has(e[1])) ends.set(e[1], l);
+  }
+  const owners = [...sessions.entries()]
+    .filter(([id]) => bg.sessionTypes.includes(types.get(id) ?? ''))
+    .map(([id, group]) => ({ id, startMs: Math.min(...group.map((l) => l.timestampMs)) }));
+
+  const taken = new Set<Parsed>();
+  for (const [key, start] of starts) {
+    const owner = owners
+      .filter((o) => o.startMs <= start.timestampMs && start.timestampMs - o.startMs <= bg.maxDelayMs)
+      .sort((a, b) => b.startMs - a.startMs)[0];
+    if (!owner) continue;
+    const endMs = (ends.get(key)?.timestampMs ?? start.timestampMs + BACKGROUND_NO_END_MS) + BACKGROUND_TAIL_MS;
+    for (const l of lines) {
+      if (taken.has(l) || l.timestampMs < start.timestampMs || l.timestampMs > endMs) continue;
+      taken.add(l);
+      sessions.get(owner.id)!.push(l);
+    }
+  }
 }
 
 /** Nombre d'appels de l'appelant qui n'ont été rattachés à aucune session. */

@@ -126,6 +126,57 @@ export class AggregatorConnection {
     }
   }
 
+  /**
+   * Suit un flux en direct sur une connexion dédiée (une session logAggregator ne suit qu'un flux à la fois).
+   * Reçoit d'abord le dernier lot (le « snapshot », pour combler l'écart avec la lecture initiale),
+   * puis chaque nouveau lot. Se reconnecte seule en cas de coupure. Retourne la fonction d'arrêt.
+   */
+  follow(selection: Selection, onEvents: (events: AggregatorEvent[]) => void, onState?: (connected: boolean) => void): () => void {
+    let stopped = false;
+    let socket: WebSocket | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const open = () => {
+      const url = new URL('/ws', this.baseUrl);
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(url);
+      } catch {
+        retry = setTimeout(open, 3000);
+        return;
+      }
+      socket = ws;
+      ws.onmessage = (event) => {
+        const message = JSON.parse(String(event.data)) as Message;
+        if (message['type'] === 'connected') {
+          ws.send(JSON.stringify({ type: 'subscribe', selection }));
+          onState?.(true);
+        } else if (message['type'] === 'snapshot') {
+          const s = message['status']?.selection;
+          if (s?.sourceId === selection.sourceId && s?.project === selection.project && s?.date === selection.date) onEvents(message['page']?.events ?? []);
+        } else if (message['type'] === 'logs') {
+          onEvents(message['events'] ?? []);
+        }
+      };
+      ws.onclose = () => {
+        if (stopped || socket !== ws) return;
+        onState?.(false);
+        retry = setTimeout(open, 3000);
+      };
+      ws.onerror = () => {
+        /* onclose suit toujours */
+      };
+    };
+    open();
+    return () => {
+      stopped = true;
+      clearTimeout(retry);
+      const ws = socket;
+      socket = undefined;
+      ws?.close();
+    };
+  }
+
   private async history(query: object): Promise<Page> {
     const response = await fetch(new URL('/api/logs', this.baseUrl), {
       method: 'POST',
