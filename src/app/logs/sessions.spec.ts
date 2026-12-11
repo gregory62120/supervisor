@@ -75,3 +75,39 @@ describe('lien front / back', () => {
     expect(buildSessions([...back, call('f1', '16:03:06.900'), call('f2', '16:03:06.500')], filter)[0].link?.ambiguous).toBe(true);
   });
 });
+
+describe('traitement asynchrone (Nexi)', () => {
+  const bg = {
+    application: 'bicei-api',
+    start: /NEXI_CALL_START correlationId=(\S+)/,
+    end: /NEXI_CALL_(?:SUCCESS|FAILURE) correlationId=(\S+)/,
+    sessionTypes: ['OOB'],
+    maxDelayMs: 600000,
+  };
+  const f = { trigger: /Start Authentification Session with Type: (DYN|OOB)\b/, background: bg };
+  const events = [
+    ev('bicei-api', 1, '2026-11-02 10:00:00.000|INFO|aaa|B|c.S|Start Authentification Session with Type: OOB'),
+    ev('bicei-api', 2, '2026-11-02 10:00:05.000|INFO|bbb|B|c.S|Start Authentification Session with Type: DYN'),
+    ev('bicei-api', 3, '2026-11-02 10:00:30.000|INFO||B|c.N|NEXI_CALL_START correlationId=x1 operation=\\SET endpoint=https://n/y'),
+    ev('bicei-api', 4, '2026-11-02 10:00:30.100|DEBUG||B|org.hibernate.SQL|select a from T'),
+    ev('bicei-api', 5, '2026-11-02 10:00:31.000|INFO||B|c.N|NEXI_CALL_SUCCESS correlationId=x1 operation=\\SET'),
+    ev('bicei-api', 6, '2026-11-02 10:00:40.000|INFO||B|c.autre|ligne sans identifiant hors appel'),
+  ];
+
+  it('rattache l\'appel et ses lignes à la dernière session OOB, pas aux autres types', () => {
+    const [oob, dyn] = buildSessions(events, f);
+    expect(oob.id).toBe('aaa');
+    expect(oob.lines.map((l) => l.text)).toEqual([
+      'Start Authentification Session with Type: OOB',
+      expect.stringContaining('NEXI_CALL_START'),
+      'select a from T',
+      expect.stringContaining('NEXI_CALL_SUCCESS'),
+    ]);
+    expect(dyn.lines).toHaveLength(1);
+  });
+
+  it('ignore un appel trop tardif', () => {
+    const late = [events[0], ev('bicei-api', 9, '2026-11-02 10:30:00.000|INFO||B|c.N|NEXI_CALL_START correlationId=z operation=\\SET endpoint=e')];
+    expect(buildSessions(late, f)[0].lines).toHaveLength(1);
+  });
+});

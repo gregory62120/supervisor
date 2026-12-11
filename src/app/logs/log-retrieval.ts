@@ -1,10 +1,12 @@
+import { analyse, exchangeText, type Step } from './interactions';
+import { layout } from './flow-diagram';
 import { DatePipe } from '@angular/common';
-import { Component, ElementRef, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, computed, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { buildFiles } from './aggregator-connection';
+import { buildFiles, type AggregatorEvent } from './aggregator-connection';
 import { LogAggregator } from './log-aggregator';
 import { DirEntry, FoundFile, LogStore, saveBlob } from './log-store';
-import { Session, SourceEvent, buildSessions, countUnlinkedCalls, sessionsToText } from './sessions';
+import { Session, SourceEvent, buildSessions, countUnlinkedCalls, sessionsToText, type SessionLine } from './sessions';
 import { TOOLS } from './tools.config';
 import { extractXml, formatXml } from './xml';
 
@@ -60,9 +62,22 @@ export class LogRetrieval {
   protected readonly openIds = signal<ReadonlySet<string>>(new Set());
   protected readonly limit = signal(100);
   protected readonly types = computed(() => [...new Set(this.sessions().map((s) => s.type))].sort());
-  protected readonly visibleSessions = computed(() =>
-    this.sessions().filter((s) => (!this.typeFilter() || s.type === this.typeFilter()) && (!this.errorsOnly() || s.errors > 0)),
-  );
+  protected readonly visibleSessions = computed(() => {
+    const shown = this.sessions().filter((s) => (!this.typeFilter() || s.type === this.typeFilter()) && (!this.errorsOnly() || s.errors > 0));
+    // En direct, les sessions les plus récentes d'abord : les nouvelles apparaissent en haut.
+    return this.live() ? [...shown].reverse() : shown;
+  });
+
+  // Temps réel
+  protected readonly live = signal(false);
+  protected readonly liveState = signal<{ connected: boolean; received: number; last: string }>({ connected: false, received: 0, last: '' });
+  private readonly destroyRef = inject(DestroyRef);
+  private collected: SourceEvent[] = [];
+  private seen = new Set<string>();
+  private followers: (() => void)[] = [];
+  private targets: { application: string; sourceId: string; project: string }[] = [];
+  private rebuildTimer?: ReturnType<typeof setTimeout>;
+  private connectedCount = 0;
 
   protected readonly groups = computed(() => {
     const groups = new Map<string, { id: string; name: string }[]>();
@@ -84,6 +99,10 @@ export class LogRetrieval {
   protected readonly selected = signal<ReadonlyMap<string, FoundFile>>(new Map());
   protected readonly selectedList = computed(() => [...this.selected().values()]);
   protected readonly selectedSize = computed(() => this.selectedList().reduce((n, f) => n + f.size, 0));
+
+  constructor() {
+    this.destroyRef.onDestroy(() => this.stopFollowers());
+  }
 
   private async run(action: () => Promise<void>) {
     this.error.set(null);
@@ -113,6 +132,87 @@ export class LogRetrieval {
     if (!next.delete(id)) next.add(id);
     this.envIds.set(next);
     this.clearResults();
+    this.restartLive();
+  }
+
+  protected setDate(value: string) {
+    this.date.set(value);
+    this.restartLive();
+  }
+
+  // ---- temps réel ----
+  protected toggleLive() {
+    if (this.live()) {
+      this.live.set(false);
+      this.stopFollowers();
+      return;
+    }
+    if (!this.envs().length) {
+      this.error.set('Choisissez d’abord au moins un environnement.');
+      return;
+    }
+    this.live.set(true);
+    void this.retrieve();
+  }
+
+  /** Environnement ou jour modifié : en direct, on repart tout seul, sans clic sur le bouton. */
+  private restartLive() {
+    this.stopFollowers();
+    if (!this.live()) return;
+    if (!this.envs().length || !this.date()) return;
+    void this.retrieve();
+  }
+
+  private stopFollowers() {
+    this.followers.forEach((stop) => stop());
+    this.followers = [];
+    clearTimeout(this.rebuildTimer);
+    this.liveState.set({ connected: false, received: 0, last: '' });
+    this.connectedCount = 0;
+  }
+
+  private follow() {
+    this.stopFollowers();
+    const date = this.date();
+    for (const t of this.targets) {
+      this.followers.push(
+        this.aggregator.follow(
+          { sourceId: t.sourceId, project: t.project, date },
+          (events) => this.onLive(t.application, events),
+          (up) => {
+            this.connectedCount += up ? 1 : -1;
+            this.liveState.update((s) => ({ ...s, connected: this.connectedCount >= this.targets.length }));
+          },
+        ),
+      );
+    }
+  }
+
+  private static key(e: AggregatorEvent) {
+    return `${e.sourceId}|${e.filePath}|${e.sourceSeq}`;
+  }
+
+  private onLive(application: string, events: AggregatorEvent[]) {
+    let added = 0;
+    for (const e of events) {
+      const key = LogRetrieval.key(e);
+      if (this.seen.has(key)) continue;
+      this.seen.add(key);
+      this.collected.push({ application, timestampMs: e.timestampMs, seq: e.seq, raw: e.raw });
+      added++;
+    }
+    if (!added) return;
+    this.liveState.update((s) => ({ ...s, received: s.received + added, last: new Date().toLocaleTimeString('fr-FR') }));
+    // Regroupement différé : un lot de logs peut en entraîner d'autres juste derrière.
+    clearTimeout(this.rebuildTimer);
+    this.rebuildTimer = setTimeout(() => this.rebuild(), 700);
+  }
+
+  private rebuild() {
+    const filter = this.tool().filter;
+    if (!filter) return;
+    this.sessions.set(buildSessions(this.collected, filter));
+    if (filter.link) this.unlinked.set(countUnlinkedCalls(this.collected, this.sessions(), filter.link));
   }
 
   protected chooseTool(id: string) {
@@ -134,6 +234,17 @@ export class LogRetrieval {
   protected readonly xml = signal<{ title: string; text: string } | null>(null);
   protected readonly copyStatus = signal('');
   protected readonly extractXml = extractXml;
+  protected readonly diagram = (lines: SessionLine[]) => { const f = analyse(lines); return { flow: f, d: layout(f) }; };
+
+  protected readonly exchangeSteps = (steps: Step[]) => steps.filter((st) => st.kind !== 'db');
+  protected readonly hasExchange = (st: Step) => !!(st.request || st.response || st.error || st.status);
+
+  /** Affiche, dans la popup, ce qui a été envoyé puis reçu pour un appel. */
+  protected showExchange(st: Step) {
+    this.xml.set({ title: `${st.n} · ${st.name} — ${st.label}`, text: exchangeText(st) });
+    this.copyStatus.set('');
+    this.xmlDialog().nativeElement.showModal();
+  }
 
   protected showXml(title: string, xml: string) {
     this.xml.set({ title, text: formatXml(xml) });
@@ -167,11 +278,15 @@ export class LogRetrieval {
 
   /** Récupère, via logAggregator, les logs de chaque application de l'outil pour l'environnement choisi. */
   protected retrieve() {
+    this.stopFollowers();
     return this.run(async () => {
       const envs = this.envs();
       if (!envs.length) return;
       const results: AppResult[] = [];
       const collected: SourceEvent[] = [];
+      this.collected = collected;
+      this.seen = new Set();
+      this.targets = [];
       this.clearResults();
       const filter = this.tool().filter;
       for (const application of this.tool().applications) {
@@ -188,7 +303,11 @@ export class LogRetrieval {
             const events = await this.aggregator.fetchEvents({ sourceId: env.id, project, date: this.date() }, (n) =>
               this.progress.set(`${label} : ${n.toLocaleString('fr-FR')} lignes`),
             );
-            for (const e of events) collected.push({ application, timestampMs: e.timestampMs, seq: e.seq, raw: e.raw });
+            for (const e of events) {
+              collected.push({ application, timestampMs: e.timestampMs, seq: e.seq, raw: e.raw });
+              this.seen.add(LogRetrieval.key(e));
+            }
+            this.targets.push({ application, sourceId: env.id, project });
             const files = filter
               ? []
               : buildFiles(events).map((f) => {
@@ -208,6 +327,7 @@ export class LogRetrieval {
         // Seules les sessions repérées par le filtre sont conservées : rien n'est téléchargé d'office.
         this.sessions.set(buildSessions(collected, filter));
         if (filter.link) this.unlinked.set(countUnlinkedCalls(collected, this.sessions(), filter.link));
+        if (this.live()) this.follow();
       } else {
         await this.saveAll(results.flatMap((r) => r.files));
       }
