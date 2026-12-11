@@ -193,7 +193,7 @@ export function buildMergeRequestScript(shell: Shell, projects: GitProject[], o:
 }
 
 export interface BranchOptions extends Location {
-  action: 'switch' | 'create';
+  action: 'switch' | 'create' | 'pull';
   branch: string;
   /** Branche de départ d'une création ; vide : la branche courante de chaque projet. */
   base: string;
@@ -201,10 +201,15 @@ export interface BranchOptions extends Location {
   /** Après un changement de branche : récupérer les derniers commits (avance rapide seulement). */
   pull: boolean;
   push: boolean;
+  /** Pour `pull` : rejouer ses commits locaux au-dessus de ceux récupérés, au lieu d'exiger une avance rapide. */
+  rebase: boolean;
 }
 
 /** Changement ou création de branche. Un projet avec des changements non commités n'est pas touché. */
 export function buildBranchScript(shell: Shell, paths: string[], o: BranchOptions): string {
+  const projects = paths.map((path) => ({ path, files: [] }));
+  // Mise à jour de la branche actuelle : git refuse seul d'écraser des changements locaux.
+  if (o.action === 'pull') return render(shell, o, projects, [['git', 'pull', o.rebase ? '--rebase' : '--ff-only']]);
   const create = o.action === 'create';
   const dirty = 'Changements non commités : projet laissé tel quel.';
   const steps: Step[] = [
@@ -231,5 +236,5 @@ export function buildBranchScript(shell: Shell, paths: string[], o: BranchOption
   }
   if (!create && o.pull) steps.push(['git', 'pull', '--ff-only']);
   if (create && o.push) steps.push(['git', 'push', '-u', 'origin', o.branch]);
-  return render(shell, o, paths.map((path) => ({ path, files: [] })), steps);
+  return render(shell, o, projects, steps);
 }
