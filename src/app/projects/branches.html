@@ -40,7 +40,7 @@
     }
   </section>
 
-  @if (selected().size) {
+  @if (projects().length) {
     <section class="card">
       <div class="card-head">
         <span class="step">2</span>
@@ -50,32 +50,44 @@
         </div>
       </div>
       <div class="chips">
-        <button class="chip" [class.on]="action() === 'switch'" (click)="action.set('switch')">Changer de branche</button>
-        <button class="chip" [class.on]="action() === 'create'" (click)="action.set('create')">Créer une branche</button>
+        <button class="chip" [class.on]="action() === 'switch'" (click)="setAction('switch')">Changer de branche</button>
+        <button class="chip" [class.on]="action() === 'create'" (click)="setAction('create')">Créer une branche</button>
+        <button class="chip" [class.on]="action() === 'pull'" (click)="setAction('pull')">Mettre à jour (pull)</button>
       </div>
-      <datalist id="known-branches">
-        @for (b of knownBranches(); track b) {
-          <option [value]="b"></option>
-        }
-      </datalist>
-      <div class="row">
-        <label class="grow">
-          {{ action() === 'create' ? 'Nom de la nouvelle branche' : 'Branche' }}
-          <input list="known-branches" [ngModel]="branch()" (ngModelChange)="branch.set($event)" />
-        </label>
-        @if (action() === 'create') {
+      @if (action() === 'pull') {
+        <p class="muted">Chaque projet récupère les derniers commits de sa <strong>branche actuelle</strong>, sans en changer.</p>
+      } @else {
+        <datalist id="known-branches">
+          @for (b of knownBranches(); track b) {
+            <option [value]="b"></option>
+          }
+        </datalist>
+        <div class="row">
           <label class="grow">
-            À partir de (vide : branche courante)
-            <input list="known-branches" [ngModel]="base()" (ngModelChange)="base.set($event)" />
+            {{ action() === 'create' ? 'Nom de la nouvelle branche' : 'Branche' }}
+            <input list="known-branches" [ngModel]="branch()" (ngModelChange)="branch.set($event)" />
+          </label>
+          @if (action() === 'create') {
+            <label class="grow">
+              À partir de (vide : branche courante)
+              <input list="known-branches" [ngModel]="base()" (ngModelChange)="base.set($event)" />
+            </label>
+          }
+        </div>
+      }
+      <div class="row">
+        @if (action() !== 'pull') {
+          <label class="check">
+            <input type="checkbox" [ngModel]="fetch()" (ngModelChange)="fetch.set($event)" />
+            Fetch avant
           </label>
         }
-      </div>
-      <div class="row">
-        <label class="check">
-          <input type="checkbox" [ngModel]="fetch()" (ngModelChange)="fetch.set($event)" />
-          Fetch avant
-        </label>
-        @if (action() === 'switch') {
+        @if (action() === 'pull') {
+          <label class="check">
+            <input type="checkbox" [ngModel]="rebase()" (ngModelChange)="rebase.set($event)" />
+            Rejouer mes commits locaux (rebase) plutôt qu'avance rapide seulement
+          </label>
+        } @else if (action() === 'switch') {
           <label class="check">
             <input type="checkbox" [ngModel]="pull()" (ngModelChange)="pull.set($event)" />
             Pull après
@@ -93,7 +105,9 @@
           <input [ngModel]="rootPath.path()" (ngModelChange)="rootPath.set($event)" [placeholder]="'Par défaut : le dossier « ' + root()?.name + ' » choisi à l’étape 1'" />
         </label>
       </div>
-      @if (branch().trim() && rootPath.valid()) {
+      @if (!selected().size) {
+        <p class="muted">Cochez au moins un projet pour afficher le script.</p>
+      } @else if ((branch().trim() || action() === 'pull') && rootPath.valid()) {
         <app-script-view [script]="script()" />
         @if (!rootPath.path().trim()) {
           <p class="muted">Collez-le dans un terminal ouvert dans « {{ root()?.name }} » ou l'un de ses sous-dossiers.</p>
@@ -101,7 +115,7 @@
       } @else {
         <p class="muted">Indiquez la branche pour afficher le script. Un chemin complet commence par / ou ~.</p>
       }
-      <p class="muted">Les projets avec des changements non commités ne sont pas touchés. Après le script, cliquez sur « Actualiser ».</p>
+      <p class="muted">Changer ou créer une branche laisse intacts les projets avec des changements non commités. Un pull est refusé par git seulement s'il écraserait vos modifications. Après le script, cliquez sur « Actualiser ».</p>
     </section>
   }
 </div>
