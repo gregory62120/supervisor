@@ -22,7 +22,8 @@ export class Branches {
   protected readonly projects = signal<GitProjectInfo[]>([]);
   protected readonly selected = signal<ReadonlySet<string>>(new Set());
 
-  protected readonly action = signal<'switch' | 'create'>('switch');
+  protected readonly action = signal<'switch' | 'create' | 'pull'>('switch');
+  protected readonly rebase = signal(false);
   protected readonly branch = signal('');
   protected readonly base = signal('');
   protected readonly fetch = signal(true);
@@ -63,6 +64,12 @@ export class Branches {
     this.selected.set(next);
   }
 
+  protected setAction(action: 'switch' | 'create' | 'pull') {
+    this.action.set(action);
+    // Mettre tout à jour est le cas courant : on coche tout si rien n'est choisi.
+    if (action === 'pull' && !this.selected().size) this.selected.set(new Set(this.projects().map((p) => p.path)));
+  }
+
   protected toggleAll() {
     const all = this.selected().size === this.projects().length;
     this.selected.set(new Set(all ? [] : this.projects().map((p) => p.path)));
@@ -81,6 +88,7 @@ export class Branches {
       fetch: this.fetch(),
       pull: this.pull(),
       push: this.push(),
+      rebase: this.rebase(),
     });
   });
 }

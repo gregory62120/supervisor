@@ -5,7 +5,7 @@ const projects = [{ path: 'a/api', files: ["l'a.txt"] }];
 
 describe('scripts git', () => {
   it("remonte jusqu'au dossier choisi par défaut, ou va au chemin saisi", () => {
-    const options = { action: 'switch' as const, branch: 'main', base: '', fetch: false, pull: false, push: false, folder: 'projets' };
+    const options = { action: 'switch' as const, branch: 'main', base: '', fetch: false, pull: false, push: false, rebase: false, folder: 'projets' };
     expect(buildBranchScript('bash', ['a/api'], { ...options, root: '' })).toContain(`[ ! -e './a/api/.git' ]`);
     expect(buildBranchScript('bash', ['a/api'], { ...options, root: '~/mes projets' })).toContain(`cd "$HOME"'/mes projets' || exit 1`);
   });
@@ -22,6 +22,13 @@ describe('scripts git', () => {
     const options = { ...location, branch: 'x', existing: true, amend: true };
     expect(buildCommitScript('bash', projects, { ...options, message: '' })).toContain('git commit --amend --no-edit -- "$@"');
     expect(buildCommitScript('bash', projects, { ...options, message: 'm2' })).toContain('git commit --amend -m m2 -- "$@"');
+  });
+
+  it('met à jour la branche actuelle sans la changer', () => {
+    const options = { ...location, action: 'pull' as const, branch: '', base: '', fetch: false, pull: false, push: false, rebase: false };
+    expect(buildBranchScript('bash', ['a/api'], options)).toContain('git pull --ff-only');
+    expect(buildBranchScript('powershell', ['a/api'], { ...options, rebase: true })).toContain('git pull --rebase; Check');
+    expect(buildBranchScript('bash', ['a/api'], options)).not.toContain('git switch');
   });
 
   it('ne force le push que sur demande, et avec garde-fou', () => {
