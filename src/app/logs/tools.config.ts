@@ -1,3 +1,4 @@
+import type { ConnectivityConfig } from './connectivity';
 import type { SessionFilter } from './sessions';
 
 /**
@@ -12,6 +13,8 @@ export interface Tool {
   applications: string[];
   /** Si présent, seules les sessions repérées par ce filtre sont conservées et affichées. */
   filter?: SessionFilter;
+  /** Si présent, l'outil analyse une connectivité (chronologie connecté / déconnecté) au lieu de sessions. */
+  connectivity?: ConnectivityConfig;
 }
 
 export const TOOLS: Tool[] = [
@@ -38,6 +41,20 @@ export const TOOLS: Tool[] = [
         call: /Creating POST request for api=\[BICEI[^\]]*\].*\/(start-auth|verify-factors)\b/,
         received: /HttpTrace .*url=\[[^\]]*\/(start-auth|verify-factors)\] .*date=\[([^\]]+)\]/,
       },
+    },
+  },
+  {
+    id: 'tcp-authorization',
+    name: 'TCP-Authorization',
+    applications: ['bicei-application'],
+    // Le canal TCP est vivant tant qu'un message arrive à chaque intervalle (1 s par défaut, réglable dans l'interface) ;
+    // sans message pendant plus de 2 × l'intervalle (2 s par défaut), on est déconnecté.
+    connectivity: {
+      message: /TCP message received/i,
+      // Un payload TCP rejeté (champ mac vide) vaut déconnexion, de l'erreur jusqu'au message suivant.
+      errors: /TCP payload[\s\S]*The mac field is empty/i,
+      intervalMs: 1000,
+      toleranceFactor: 2,
     },
   },
 ];

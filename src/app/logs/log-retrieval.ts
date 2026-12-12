@@ -1,9 +1,11 @@
 import { analyse, exchangeText, type Step } from './interactions';
 import { layout } from './flow-diagram';
 import { DatePipe } from '@angular/common';
-import { Component, DestroyRef, ElementRef, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { buildFiles, type AggregatorEvent } from './aggregator-connection';
+import { analyseConnectivity, formatDuration } from './connectivity';
+import { ConnectivityTimeline } from './connectivity-timeline';
 import { LogAggregator } from './log-aggregator';
 import { DirEntry, FoundFile, LogStore, saveBlob } from './log-store';
 import { Session, SourceEvent, buildSessions, countUnlinkedCalls, sessionsToText, type SessionLine } from './sessions';
@@ -34,7 +36,7 @@ interface AppResult {
 
 @Component({
   selector: 'app-log-retrieval',
-  imports: [FormsModule, DatePipe],
+  imports: [FormsModule, DatePipe, ConnectivityTimeline],
   templateUrl: './log-retrieval.html',
   styleUrl: './log-retrieval.css',
 })
@@ -67,6 +69,23 @@ export class LogRetrieval {
     // En direct, les sessions les plus récentes d'abord : les nouvelles apparaissent en haut.
     return this.live() ? [...shown].reverse() : shown;
   });
+
+  // Connectivité (outils qui analysent des messages périodiques plutôt que des sessions)
+  protected readonly tcpTimes = signal<number[]>([]);
+  protected readonly tcpErrors = signal<number[]>([]);
+  protected readonly intervalSec = signal(1);
+  protected readonly now = signal(Date.now());
+  protected readonly formatDuration = formatDuration;
+  protected readonly connectivity = computed(() => {
+    const conn = this.tool().connectivity;
+    if (!conn) return null;
+    const intervalMs = Math.max(this.intervalSec(), 0.01) * 1000;
+    // En direct sur le jour courant, l'absence de nouveaux messages doit elle-même apparaître comme une déconnexion.
+    const today = new Date().toISOString().slice(0, 10) === this.date();
+    return analyseConnectivity(this.tcpTimes(), intervalMs, conn.toleranceFactor, this.live() && today ? this.now() : undefined, this.tcpErrors());
+  });
+  private times: number[] = [];
+  private errorTimes: number[] = [];
 
   // Temps réel
   protected readonly live = signal(false);
@@ -102,6 +121,13 @@ export class LogRetrieval {
 
   constructor() {
     this.destroyRef.onDestroy(() => this.stopFollowers());
+    // En direct, l'horloge avance chaque seconde pour que le silence soit détecté même sans nouveau log.
+    effect((onCleanup) => {
+      if (!this.live()) return;
+      this.now.set(Date.now());
+      const timer = setInterval(() => this.now.set(Date.now()), 1000);
+      onCleanup(() => clearInterval(timer));
+    });
   }
 
   private async run(action: () => Promise<void>) {
@@ -193,12 +219,17 @@ export class LogRetrieval {
   }
 
   private onLive(application: string, events: AggregatorEvent[]) {
+    const conn = this.tool().connectivity;
     let added = 0;
     for (const e of events) {
+      const isError = !!conn?.errors?.test(e.raw);
+      if (conn && !isError && !conn.message.test(e.raw)) continue;
       const key = LogRetrieval.key(e);
       if (this.seen.has(key)) continue;
       this.seen.add(key);
-      this.collected.push({ application, timestampMs: e.timestampMs, seq: e.seq, raw: e.raw });
+      if (isError) this.errorTimes.push(e.timestampMs);
+      else if (conn) this.times.push(e.timestampMs);
+      else this.collected.push({ application, timestampMs: e.timestampMs, seq: e.seq, raw: e.raw });
       added++;
     }
     if (!added) return;
@@ -209,6 +240,11 @@ export class LogRetrieval {
   }
 
   private rebuild() {
+    if (this.tool().connectivity) {
+      this.tcpTimes.set([...this.times]);
+      this.tcpErrors.set([...this.errorTimes]);
+      return;
+    }
     const filter = this.tool().filter;
     if (!filter) return;
     this.sessions.set(buildSessions(this.collected, filter));
@@ -216,13 +252,19 @@ export class LogRetrieval {
   }
 
   protected chooseTool(id: string) {
+    this.live.set(false);
+    this.stopFollowers();
     this.toolId.set(id);
+    const conn = this.tool().connectivity;
+    if (conn) this.intervalSec.set(conn.intervalMs / 1000);
     this.clearResults();
   }
 
   private clearResults() {
     this.results.set(null);
     this.sessions.set([]);
+    this.tcpTimes.set([]);
+    this.tcpErrors.set([]);
     this.unlinked.set(0);
     this.typeFilter.set('');
     this.errorsOnly.set(false);
@@ -287,8 +329,11 @@ export class LogRetrieval {
       this.collected = collected;
       this.seen = new Set();
       this.targets = [];
+      this.times = [];
+      this.errorTimes = [];
       this.clearResults();
       const filter = this.tool().filter;
+      const conn = this.tool().connectivity;
       for (const application of this.tool().applications) {
         // Chaque application est lue dans tous les environnements choisis qui la contiennent (back et front).
         const found = envs.flatMap((env) => {
@@ -304,11 +349,16 @@ export class LogRetrieval {
               this.progress.set(`${label} : ${n.toLocaleString('fr-FR')} lignes`),
             );
             for (const e of events) {
-              collected.push({ application, timestampMs: e.timestampMs, seq: e.seq, raw: e.raw });
+              if (conn) {
+                // Seuls les instants des messages attendus comptent : inutile de garder le reste des logs.
+                if (conn.errors?.test(e.raw)) this.errorTimes.push(e.timestampMs);
+                else if (conn.message.test(e.raw)) this.times.push(e.timestampMs);
+                else continue;
+              } else collected.push({ application, timestampMs: e.timestampMs, seq: e.seq, raw: e.raw });
               this.seen.add(LogRetrieval.key(e));
             }
             this.targets.push({ application, sourceId: env.id, project });
-            const files = filter
+            const files = filter || conn
               ? []
               : buildFiles(events).map((f) => {
                   const blob = new Blob([f.text], { type: 'text/plain;charset=utf-8' });
@@ -327,6 +377,10 @@ export class LogRetrieval {
         // Seules les sessions repérées par le filtre sont conservées : rien n'est téléchargé d'office.
         this.sessions.set(buildSessions(collected, filter));
         if (filter.link) this.unlinked.set(countUnlinkedCalls(collected, this.sessions(), filter.link));
+        if (this.live()) this.follow();
+      } else if (conn) {
+        this.tcpTimes.set([...this.times]);
+        this.tcpErrors.set([...this.errorTimes]);
         if (this.live()) this.follow();
       } else {
         await this.saveAll(results.flatMap((r) => r.files));

@@ -158,3 +158,9 @@ h3.group { font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; 
 .live-status.down { color: #b45309; }
 .live-status .dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .25; } }
+.interval { width: 6rem; }
+.stats { display: flex; flex-wrap: wrap; gap: .8rem; margin: .8rem 0 1rem; }
+.stats div { flex: 1 1 6.5rem; padding: .6rem .9rem; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.stats span { display: block; font-size: .72rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.stats strong { font-size: 1.15rem; color: #047857; }
+.stats strong.bad { color: #b91c1c; }
