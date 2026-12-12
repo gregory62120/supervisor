@@ -38,6 +38,8 @@ export interface Connectivity {
   /** Silence toléré avant de déclarer la déconnexion. */
   thresholdMs: number;
   longestGapMs: number;
+  /** Écart médian entre deux messages reçus : révèle le vrai rythme d'envoi. */
+  medianGapMs: number;
   connectedMs: number;
   disconnectedMs: number;
   /** Part du temps passée connecté, entre le premier et le dernier instant analysé (0–100). */
@@ -46,7 +48,7 @@ export interface Connectivity {
 
 export const EMPTY_CONNECTIVITY: Connectivity = {
   periods: [], messages: 0, errors: 0, disconnections: 0, startMs: 0, endMs: 0, thresholdMs: 0,
-  longestGapMs: 0, connectedMs: 0, disconnectedMs: 0, availabilityPct: 0,
+  longestGapMs: 0, medianGapMs: 0, connectedMs: 0, disconnectedMs: 0, availabilityPct: 0,
 };
 
 /**
@@ -121,10 +123,18 @@ export function analyseConnectivity(times: number[], intervalMs: number, toleran
     endMs,
     thresholdMs,
     longestGapMs,
+    medianGapMs: median(good),
     connectedMs,
     disconnectedMs,
     availabilityPct: total ? (connectedMs / total) * 100 : 100,
   };
+}
+
+/** Écart médian entre instants consécutifs d'une liste triée (0 s'il y en a moins de deux). */
+function median(sorted: number[]): number {
+  if (sorted.length < 2) return 0;
+  const gaps = sorted.slice(1).map((t, i) => t - sorted[i]).sort((a, b) => a - b);
+  return gaps[gaps.length >> 1];
 }
 
 /** Premier instant strictement après `t` dans une liste triée, ou undefined. */

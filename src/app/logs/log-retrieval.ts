@@ -84,6 +84,9 @@ export class LogRetrieval {
     const today = new Date().toISOString().slice(0, 10) === this.date();
     return analyseConnectivity(this.tcpTimes(), intervalMs, conn.toleranceFactor, this.live() && today ? this.now() : undefined, this.tcpErrors());
   });
+  /** Ce que la détection a vu : de quoi comprendre pourquoi des messages ne seraient pas reconnus. */
+  protected readonly tcpDiag = signal<{ matched: number; errors: number; badTime: number; sample: string; unmatched: string[] }>({ matched: 0, errors: 0, badTime: 0, sample: '', unmatched: [] });
+  private diag = { matched: 0, errors: 0, badTime: 0, sample: '', unmatched: [] as string[] };
   private times: number[] = [];
   private errorTimes: number[] = [];
 
@@ -218,16 +221,39 @@ export class LogRetrieval {
     return `${e.sourceId}|${e.filePath}|${e.sourceSeq}`;
   }
 
+  /** Classe une ligne de l'outil de connectivité et alimente le diagnostic. */
+  private classify(conn: NonNullable<ReturnType<LogRetrieval['tool']>['connectivity']>, e: AggregatorEvent): 'error' | 'message' | 'skip' {
+    // Un instant illisible (avant 2001) fausserait toute la chronologie : on l'écarte et on le signale.
+    if (!(e.timestampMs > 978307200000)) {
+      this.diag.badTime++;
+      return 'skip';
+    }
+    if (conn.errors?.test(e.raw)) {
+      this.diag.errors++;
+      return 'error';
+    }
+    if (conn.message.test(e.raw)) {
+      this.diag.matched++;
+      if (!this.diag.sample) this.diag.sample = e.raw.slice(0, 220);
+      return 'message';
+    }
+    if (/tcp/i.test(e.raw) && this.diag.unmatched.length < 4) {
+      const line = e.raw.slice(0, 220);
+      if (!this.diag.unmatched.includes(line)) this.diag.unmatched.push(line);
+    }
+    return 'skip';
+  }
+
   private onLive(application: string, events: AggregatorEvent[]) {
     const conn = this.tool().connectivity;
     let added = 0;
     for (const e of events) {
-      const isError = !!conn?.errors?.test(e.raw);
-      if (conn && !isError && !conn.message.test(e.raw)) continue;
+      const kind = conn ? this.classify(conn, e) : 'message';
+      if (kind === 'skip') continue;
       const key = LogRetrieval.key(e);
       if (this.seen.has(key)) continue;
       this.seen.add(key);
-      if (isError) this.errorTimes.push(e.timestampMs);
+      if (kind === 'error') this.errorTimes.push(e.timestampMs);
       else if (conn) this.times.push(e.timestampMs);
       else this.collected.push({ application, timestampMs: e.timestampMs, seq: e.seq, raw: e.raw });
       added++;
@@ -243,6 +269,7 @@ export class LogRetrieval {
     if (this.tool().connectivity) {
       this.tcpTimes.set([...this.times]);
       this.tcpErrors.set([...this.errorTimes]);
+      this.tcpDiag.set({ ...this.diag, unmatched: [...this.diag.unmatched] });
       return;
     }
     const filter = this.tool().filter;
@@ -331,6 +358,7 @@ export class LogRetrieval {
       this.targets = [];
       this.times = [];
       this.errorTimes = [];
+      this.diag = { matched: 0, errors: 0, badTime: 0, sample: '', unmatched: [] };
       this.clearResults();
       const filter = this.tool().filter;
       const conn = this.tool().connectivity;
@@ -351,8 +379,9 @@ export class LogRetrieval {
             for (const e of events) {
               if (conn) {
                 // Seuls les instants des messages attendus comptent : inutile de garder le reste des logs.
-                if (conn.errors?.test(e.raw)) this.errorTimes.push(e.timestampMs);
-                else if (conn.message.test(e.raw)) this.times.push(e.timestampMs);
+                const kind = this.classify(conn, e);
+                if (kind === 'error') this.errorTimes.push(e.timestampMs);
+                else if (kind === 'message') this.times.push(e.timestampMs);
                 else continue;
               } else collected.push({ application, timestampMs: e.timestampMs, seq: e.seq, raw: e.raw });
               this.seen.add(LogRetrieval.key(e));
@@ -381,6 +410,7 @@ export class LogRetrieval {
       } else if (conn) {
         this.tcpTimes.set([...this.times]);
         this.tcpErrors.set([...this.errorTimes]);
+        this.tcpDiag.set({ ...this.diag, unmatched: [...this.diag.unmatched] });
         if (this.live()) this.follow();
       } else {
         await this.saveAll(results.flatMap((r) => r.files));

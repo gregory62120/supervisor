@@ -307,6 +307,29 @@
           } @else {
             <p class="muted">Aucun message « TCP message received » ce jour-là.</p>
           }
+          <details class="diag" [open]="!c.messages || tcpDiag().badTime > 0 || c.medianGapMs > c.thresholdMs">
+            <summary>Diagnostic de détection</summary>
+            <ul>
+              <li><strong>{{ tcpDiag().matched.toLocaleString('fr-FR') }}</strong> ligne(s) reconnue(s) comme « TCP message received » ; <strong>{{ tcpDiag().errors.toLocaleString('fr-FR') }}</strong> comme erreur « mac vide ».</li>
+              @if (c.medianGapMs) {
+                <li>Écart habituel entre deux messages : <strong>{{ formatDuration(c.medianGapMs) }}</strong>
+                  @if (c.medianGapMs > c.thresholdMs) { — <span class="bad">supérieur au seuil ({{ formatDuration(c.thresholdMs) }}) : augmentez « Un message toutes les (s) »</span> }
+                </li>
+              }
+              @if (tcpDiag().badTime) {
+                <li class="bad">{{ tcpDiag().badTime }} ligne(s) ignorée(s) car l'heure n'a pas pu être lue.</li>
+              }
+              @if (tcpDiag().sample) {
+                <li>Exemple de ligne reconnue : <code>{{ tcpDiag().sample }}</code></li>
+              }
+              @if (tcpDiag().unmatched.length) {
+                <li>Autres lignes contenant « TCP » (non reconnues) :
+                  @for (u of tcpDiag().unmatched; track u) {<code>{{ u }}</code>}
+                </li>
+              }
+            </ul>
+          </details>
+
         </section>
       } @else {
         <section class="card">
