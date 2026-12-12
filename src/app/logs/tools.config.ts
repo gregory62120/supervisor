@@ -47,13 +47,13 @@ export const TOOLS: Tool[] = [
     id: 'tcp-authorization',
     name: 'TCP-Authorization',
     applications: ['bicei-application'],
-    // Le canal TCP est vivant tant qu'un message arrive à chaque intervalle (1 s par défaut, réglable dans l'interface) ;
-    // sans message pendant plus de 2 × l'intervalle (2 s par défaut), on est déconnecté.
+    // Le canal TCP est vivant tant qu'un message arrive à chaque intervalle (60 s par défaut d'après les logs observés,
+    // réglable dans l'interface) ; sans message pendant plus de 2 × l'intervalle (réglable aussi), on est déconnecté.
     connectivity: {
       message: /TCP\s+message\s+received/i,
       // Un payload TCP rejeté (champ mac vide) vaut déconnexion, de l'erreur jusqu'au message suivant.
       errors: /TCP payload[\s\S]*The mac field is empty/i,
-      intervalMs: 1000,
+      intervalMs: 60000,
       toleranceFactor: 2,
     },
   },

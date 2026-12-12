@@ -96,6 +96,10 @@
               Un message toutes les (s)
               <input type="number" min="0.1" step="0.1" class="interval" [ngModel]="intervalSec()" (ngModelChange)="intervalSec.set($event > 0 ? $event : 1)" name="interval" />
             </label>
+            <label title="Un message en retard de moins que ce seuil ne compte pas comme une déconnexion">
+              Déconnecté au-delà de (× l'intervalle)
+              <input type="number" min="1" step="0.5" class="interval" [ngModel]="toleranceFactor()" (ngModelChange)="toleranceFactor.set($event >= 1 ? $event : 1)" name="tolerance" />
+            </label>
           }
           @if (tool().filter || tool().connectivity) {
             <button class="chip live" [class.on]="live()" (click)="toggleLive()" [attr.aria-pressed]="live()" title="Suit les logs en direct, sans cliquer sur le bouton">
