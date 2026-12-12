@@ -74,6 +74,8 @@ export class LogRetrieval {
   protected readonly tcpTimes = signal<number[]>([]);
   protected readonly tcpErrors = signal<number[]>([]);
   protected readonly intervalSec = signal(1);
+  /** Silence toléré, en multiples de l'intervalle : absorbe les messages un peu en avance ou en retard. */
+  protected readonly toleranceFactor = signal(2);
   protected readonly now = signal(Date.now());
   protected readonly formatDuration = formatDuration;
   protected readonly connectivity = computed(() => {
@@ -82,7 +84,7 @@ export class LogRetrieval {
     const intervalMs = Math.max(this.intervalSec(), 0.01) * 1000;
     // En direct sur le jour courant, l'absence de nouveaux messages doit elle-même apparaître comme une déconnexion.
     const today = new Date().toISOString().slice(0, 10) === this.date();
-    return analyseConnectivity(this.tcpTimes(), intervalMs, conn.toleranceFactor, this.live() && today ? this.now() : undefined, this.tcpErrors());
+    return analyseConnectivity(this.tcpTimes(), intervalMs, this.toleranceFactor(), this.live() && today ? this.now() : undefined, this.tcpErrors());
   });
   /** Ce que la détection a vu : de quoi comprendre pourquoi des messages ne seraient pas reconnus. */
   protected readonly tcpDiag = signal<{ matched: number; errors: number; badTime: number; sample: string; unmatched: string[] }>({ matched: 0, errors: 0, badTime: 0, sample: '', unmatched: [] });
@@ -283,7 +285,10 @@ export class LogRetrieval {
     this.stopFollowers();
     this.toolId.set(id);
     const conn = this.tool().connectivity;
-    if (conn) this.intervalSec.set(conn.intervalMs / 1000);
+    if (conn) {
+      this.intervalSec.set(conn.intervalMs / 1000);
+      this.toleranceFactor.set(conn.toleranceFactor);
+    }
     this.clearResults();
   }
 
