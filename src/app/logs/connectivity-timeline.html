@@ -1,0 +1,38 @@
+@let c = data();
+<div class="grid" role="img" aria-label="Chronologie des connexions et déconnexions">
+  @for (row of rows(); track $index) {
+    <div class="row">
+      <span class="row-label">{{ row.label }}</span>
+      @for (t of row.tiles; track t.startMs) {
+        <span class="tile {{ t.state }}" [attr.title]="t.title"></span>
+      }
+    </div>
+  }
+</div>
+<p class="legend">
+  <span>1 carré = {{ bucketLabel() }}</span>
+  <span><i class="dot connected"></i> Connecté</span>
+  <span><i class="dot disconnected"></i> Déconnecté (aucun message depuis plus de {{ formatDuration(c.thresholdMs) }}, ou erreur)</span>
+</p>
+
+@if (gaps().length) {
+  <h3>Déconnexions ({{ gaps().length }})</h3>
+  <ul class="gaps">
+    @for (g of listed(); track g.startMs) {
+      <li [class.ongoing]="g.ongoing">
+        <span class="when">{{ g.startMs | date: 'HH:mm:ss' }} → {{ g.endMs | date: 'HH:mm:ss' }}</span>
+        @if (g.errors) {
+          <strong>{{ formatDuration(g.endMs - g.startMs) }}</strong> · {{ g.errors }} erreur(s) « mac field is empty »
+        } @else {
+          <strong>{{ formatDuration(g.endMs - g.startMs) }}</strong> sans message
+        }
+        @if (g.ongoing) {<span class="tag warn">en cours</span>}
+      </li>
+    }
+  </ul>
+  @if (gaps().length > listed().length) {
+    <p class="muted">… et {{ gaps().length - listed().length }} déconnexion(s) plus ancienne(s).</p>
+  }
+} @else {
+  <p class="muted">Aucune déconnexion sur la période.</p>
+}
