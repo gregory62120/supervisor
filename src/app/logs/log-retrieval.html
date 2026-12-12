@@ -91,13 +91,19 @@
             Jour
             <input type="date" [ngModel]="date()" (ngModelChange)="setDate($event)" name="date" required />
           </label>
-          @if (tool().filter) {
+          @if (tool().connectivity) {
+            <label>
+              Un message toutes les (s)
+              <input type="number" min="0.1" step="0.1" class="interval" [ngModel]="intervalSec()" (ngModelChange)="intervalSec.set($event > 0 ? $event : 1)" name="interval" />
+            </label>
+          }
+          @if (tool().filter || tool().connectivity) {
             <button class="chip live" [class.on]="live()" (click)="toggleLive()" [attr.aria-pressed]="live()" title="Suit les logs en direct, sans cliquer sur le bouton">
               {{ live() ? '⏺ Temps réel activé' : '⏺ Temps réel' }}
             </button>
           }
           <button class="primary big" (click)="retrieve()" [disabled]="loading() || !date()">
-            {{ loading() ? (progress() || 'Récupération…') : (tool().filter ? '🔎 Afficher les logs ' : '⬇ Récupérer les logs ') + tool().name }}
+            {{ loading() ? (progress() || 'Récupération…') : (tool().filter || tool().connectivity ? '🔎 Afficher les logs ' : '⬇ Récupérer les logs ') + tool().name }}
           </button>
         </div>
       </section>
@@ -252,6 +258,54 @@
             }
           } @else {
             <p class="muted">Aucune session « Start Authentification Session » (DYN, TFA, OOB) ni appel verify-factors ce jour-là.</p>
+          }
+        </section>
+      } @else if (connectivity(); as c) {
+        <section class="card">
+          <div class="card-head">
+            <span class="step">✓</span>
+            <div>
+              <h2>Connectivité {{ tool().name }}</h2>
+              <p>
+                {{ c.messages.toLocaleString('fr-FR') }} message(s) « TCP message received »
+                @if (c.errors) { et {{ c.errors.toLocaleString('fr-FR') }} erreur(s) « mac field is empty » }
+                pour {{ envNames() }} le {{ date() }}.
+              </p>
+              @if (live()) {
+                <p class="live-status" [class.down]="!liveState().connected">
+                  <span class="dot"></span>
+                  {{ liveState().connected ? 'En direct' : 'Connexion au flux…' }}
+                  @if (liveState().received) { — {{ liveState().received }} nouveau(x) message(s), dernier à {{ liveState().last }} }
+                </p>
+              }
+            </div>
+          </div>
+          <ul class="reads">
+            @for (r of res; track r.application + r.env) {
+              <li>
+                <strong>{{ r.application }}</strong> {{ r.env && '(' + r.env + ')' }} :
+                @switch (r.status) {
+                  @case ('absent') { absente des environnements choisis }
+                  @case ('empty') { aucun log ce jour-là }
+                  @case ('error') { <span class="tag warn">erreur</span> {{ r.message }} }
+                  @default { {{ r.count.toLocaleString('fr-FR') }} lignes lues }
+                }
+              </li>
+            }
+          </ul>
+          @if (c.messages || c.errors) {
+            <div class="stats">
+              <div><span>État</span><strong [class.bad]="c.periods[c.periods.length - 1].state === 'disconnected'">{{ c.periods[c.periods.length - 1].state === 'connected' ? 'Connecté' : 'Déconnecté' }}</strong></div>
+              <div><span>Disponibilité</span><strong>{{ c.availabilityPct.toLocaleString('fr-FR', { maximumFractionDigits: 2 }) }} %</strong></div>
+              <div><span>Déconnexions</span><strong [class.bad]="c.disconnections > 0">{{ c.disconnections }}</strong></div>
+              @if (tool().connectivity?.errors) {
+                <div><span>Erreurs « mac vide »</span><strong [class.bad]="c.errors > 0">{{ c.errors }}</strong></div>
+              }
+              <div><span>Plus long silence</span><strong>{{ formatDuration(c.longestGapMs) }}</strong></div>
+            </div>
+            <app-connectivity-timeline [data]="c" />
+          } @else {
+            <p class="muted">Aucun message « TCP message received » ce jour-là.</p>
           }
         </section>
       } @else {
