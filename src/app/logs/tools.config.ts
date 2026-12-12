@@ -50,7 +50,7 @@ export const TOOLS: Tool[] = [
     // Le canal TCP est vivant tant qu'un message arrive à chaque intervalle (1 s par défaut, réglable dans l'interface) ;
     // sans message pendant plus de 2 × l'intervalle (2 s par défaut), on est déconnecté.
     connectivity: {
-      message: /TCP message received/i,
+      message: /TCP\s+message\s+received/i,
       // Un payload TCP rejeté (champ mac vide) vaut déconnexion, de l'erreur jusqu'au message suivant.
       errors: /TCP payload[\s\S]*The mac field is empty/i,
       intervalMs: 1000,
