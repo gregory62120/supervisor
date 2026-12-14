@@ -135,6 +135,13 @@ export class AggregatorConnection {
     let stopped = false;
     let socket: WebSocket | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    // L'état n'est signalé que lorsqu'il change : les reconnexions ratées ne sont pas de nouvelles coupures.
+    let up = false;
+    const report = (value: boolean) => {
+      if (up === value) return;
+      up = value;
+      onState?.(value);
+    };
     const open = () => {
       const url = new URL('/ws', this.baseUrl);
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -150,17 +157,20 @@ export class AggregatorConnection {
         const message = JSON.parse(String(event.data)) as Message;
         if (message['type'] === 'connected') {
           ws.send(JSON.stringify({ type: 'subscribe', selection }));
-          onState?.(true);
         } else if (message['type'] === 'snapshot') {
           const s = message['status']?.selection;
-          if (s?.sourceId === selection.sourceId && s?.project === selection.project && s?.date === selection.date) onEvents(message['page']?.events ?? []);
+          if (s?.sourceId === selection.sourceId && s?.project === selection.project && s?.date === selection.date) {
+            // « Connecté » seulement une fois le retard rattrapé, sinon le silence de la coupure passerait pour une déconnexion.
+            onEvents(message['page']?.events ?? []);
+            report(true);
+          }
         } else if (message['type'] === 'logs') {
           onEvents(message['events'] ?? []);
         }
       };
       ws.onclose = () => {
         if (stopped || socket !== ws) return;
-        onState?.(false);
+        report(false);
         retry = setTimeout(open, 3000);
       };
       ws.onerror = () => {

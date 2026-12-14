@@ -106,10 +106,21 @@
               {{ live() ? '⏺ Temps réel activé' : '⏺ Temps réel' }}
             </button>
           }
+          @if (tool().connectivity) {
+            <button class="chip" [class.on]="notify()" (click)="toggleNotify()" [attr.aria-pressed]="notify()" title="Notification du navigateur quand le canal se déconnecte (en temps réel)">
+              {{ notify() ? '🔔 Notifications activées' : '🔕 Me notifier' }}
+            </button>
+          }
           <button class="primary big" (click)="retrieve()" [disabled]="loading() || !date()">
             {{ loading() ? (progress() || 'Récupération…') : (tool().filter || tool().connectivity ? '🔎 Afficher les logs ' : '⬇ Récupérer les logs ') + tool().name }}
           </button>
         </div>
+        @if (notifyDenied()) {
+          <p class="muted">⚠ Notifications refusées ou indisponibles : autorisez-les pour ce site dans les réglages du navigateur.</p>
+        }
+        @if (notify() && !live()) {
+          <p class="muted">Les notifications ne partent qu'en mode « Temps réel ».</p>
+        }
       </section>
     }
 
@@ -278,7 +289,7 @@
               @if (live()) {
                 <p class="live-status" [class.down]="!liveState().connected">
                   <span class="dot"></span>
-                  {{ liveState().connected ? 'En direct' : 'Connexion au flux…' }}
+                  {{ liveState().connected ? 'En direct' : 'Flux de logs injoignable — état du canal inconnu (non compté comme déconnexion)' }}
                   @if (liveState().received) { — {{ liveState().received }} nouveau(x) message(s), dernier à {{ liveState().last }} }
                 </p>
               }
@@ -299,7 +310,11 @@
           </ul>
           @if (c.messages || c.errors) {
             <div class="stats">
-              <div><span>État</span><strong [class.bad]="c.periods[c.periods.length - 1].state === 'disconnected'">{{ c.periods[c.periods.length - 1].state === 'connected' ? 'Connecté' : 'Déconnecté' }}</strong></div>
+              @if (live() && !liveState().connected) {
+                <div><span>État</span><strong>Inconnu</strong></div>
+              } @else {
+                <div><span>État</span><strong [class.bad]="c.periods[c.periods.length - 1].state === 'disconnected'">{{ c.periods[c.periods.length - 1].state === 'connected' ? 'Connecté' : 'Déconnecté' }}</strong></div>
+              }
               <div><span>Disponibilité</span><strong>{{ c.availabilityPct.toLocaleString('fr-FR', { maximumFractionDigits: 2 }) }} %</strong></div>
               <div><span>Déconnexions</span><strong [class.bad]="c.disconnections > 0">{{ c.disconnections }}</strong></div>
               @if (tool().connectivity?.errors) {
