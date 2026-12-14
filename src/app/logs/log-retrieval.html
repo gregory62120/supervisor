@@ -1,15 +1,13 @@
 <div class="shell">
   <header class="hero">
     <div>
-      <h1>{{ ownTool?.name ?? 'Analyse log' }}</h1>
-      <p>{{ ownTool ? 'Chaque autorisation reçue sur le canal TCP, de bout en bout.' : 'Retrouvez et téléchargez les fichiers de logs de vos serveurs.' }}</p>
+      <h1>Analyse log</h1>
+      <p>Retrouvez et téléchargez les fichiers de logs de vos serveurs.</p>
     </div>
-    @if (!ownTool) {
     <div class="seg" role="tablist">
       <button role="tab" [attr.aria-selected]="mode() === 'auto'" (click)="setMode('auto')">Automatique</button>
       <button role="tab" [attr.aria-selected]="mode() === 'manual'" (click)="setMode('manual')">Parcourir les dossiers</button>
     </div>
-    }
   </header>
 
   @if (!store.supported) {
@@ -74,17 +72,15 @@
         <div class="card-head">
           <span class="step">2</span>
           <div>
-            <h2>{{ ownTool ? 'Jour' : 'Outil' }}</h2>
+            <h2>Outil</h2>
             <p>Les applications concernées sont récupérées automatiquement.</p>
           </div>
         </div>
-        @if (!ownTool) {
-          <div class="chips">
-            @for (t of tools; track t.id) {
-              <button class="chip" [class.on]="t.id === toolId()" (click)="chooseTool(t.id)">{{ t.name }}</button>
-            }
-          </div>
-        }
+        <div class="chips">
+          @for (t of tools; track t.id) {
+            <button class="chip" [class.on]="t.id === toolId()" (click)="chooseTool(t.id)">{{ t.name }}</button>
+          }
+        </div>
         <p class="apps">
           @for (a of tool().applications; track a) {
             <span class="tag">{{ a }}</span>
@@ -160,10 +156,6 @@
           </ul>
           @if (unlinked()) {
             <p class="muted"><span class="tag warn">attention</span> {{ unlinked() }} appel(s) du front (start-auth ou verify-factors) sans session correspondante côté back.</p>
-          }
-
-          @if (orphans()) {
-            <p class="muted"><span class="tag warn">attention</span> {{ orphans() }} message(s) déclencheur(s) sans identifiant de requête : ils ne sont pas regroupés en session.</p>
           }
 
           @if (sessions().length) {

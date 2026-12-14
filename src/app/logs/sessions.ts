@@ -13,6 +13,16 @@ export interface SessionFilter {
   background?: BackgroundLink;
   /** Suit les appels de la session vers une autre application dont l'identifiant de requête diffère (dans l'ordre). */
   follow?: FollowLink[];
+  /** Messages déclencheurs sans identifiant de requête (canal TCP) : une session par échange reçu / envoyé. */
+  messages?: MessageExchange;
+}
+
+export interface MessageExchange {
+  application: string;
+  /** Message envoyé ; le groupe 1 (facultatif) donne son type ISO 8583. */
+  sent: RegExp;
+  /** Délai maximal entre une demande et sa réponse. */
+  maxMs: number;
 }
 
 export interface FollowLink {
@@ -114,7 +124,9 @@ export function buildSessions(events: SourceEvent[], filter: SessionFilter): Ses
     }
   }
 
+  const exchanged = filter.messages ? groupMessages(byId, parsed, types, filter.trigger, filter.messages) : new Map<string, Session['link']>();
   const links = filter.link ? linkCallers(byId, parsed, filter.link) : new Map<string, Session['link']>();
+  for (const [id, link] of exchanged) links.set(id, link);
   for (const f of filter.follow ?? []) for (const [id, link] of followCalls(byId, parsed, f)) links.set(id, link);
   if (filter.background) linkBackground(byId, parsed, types, filter.background);
 
@@ -184,6 +196,44 @@ function linkCallers(sessions: Map<string, Parsed[]>, parsed: Parsed[], link: Ca
     const distance = (o: { call: Parsed }) => Math.abs(line.timestampMs - o.call.timestampMs);
     sessions.get(list.reduce((best, o) => (distance(o) < distance(best) ? o : best)).id)!.push(line);
   }
+  return links;
+}
+
+/**
+ * Un message reçu sans identifiant forme sa propre session. Réponse reçue (0110, 0810…) : on y joint la demande
+ * envoyée juste avant. Demande reçue (0100, 0800…) : on y joint tout ce que fait l'application jusqu'à sa réponse.
+ */
+function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types: Map<string, string>, trigger: RegExp, ex: MessageExchange) {
+  const lines = parsed.filter((l) => same(l.application, ex.application)).sort((a, b) => a.timestampMs - b.timestampMs || a.seq - b.seq);
+  const links = new Map<string, Session['link']>();
+  const taken = new Set<Parsed>();
+  const mtiOf = (re: RegExp, l: Parsed) => re.exec(l.text)?.[1] ?? '';
+  const offset = (mti: string, delta: number) => (mti ? String(Number(mti) + delta).padStart(4, '0') : '');
+  let n = 0;
+  lines.forEach((line, i) => {
+    if (line.id || !trigger.test(line.text)) return;
+    const mti = mtiOf(trigger, line);
+    const isResponse = Number(mti[2]) % 2 === 1;
+    const wanted = offset(mti, isResponse ? -10 : 10);
+    const near = (l: Parsed) => Math.abs(l.timestampMs - line.timestampMs) <= ex.maxMs;
+    const matches = (l: Parsed) => !l.id && !taken.has(l) && ex.sent.test(l.text) && (!wanted || mtiOf(ex.sent, l) === wanted);
+    const other = isResponse ? lines.slice(0, i).reverse().find((l) => near(l) && matches(l)) : lines.slice(i + 1).find((l) => near(l) && matches(l));
+    const group = [line, ...(other ? [other] : [])];
+    let ambiguous = false;
+    if (!isResponse && other) {
+      const between = lines.slice(i + 1, lines.indexOf(other));
+      ambiguous = between.some((l) => trigger.test(l.text));
+      // Le traitement : lignes sans identifiant, et requêtes dont l'identifiant apparaît entre la demande et la réponse.
+      const ids = new Set(between.map((l) => l.id).filter((id) => id && !sessions.has(id)));
+      group.push(...between.filter((l) => !l.id && !trigger.test(l.text) && !ex.sent.test(l.text) && !taken.has(l)));
+      group.push(...lines.filter((l) => ids.has(l.id) && !taken.has(l)));
+    }
+    group.forEach((l) => taken.add(l));
+    const id = `tcp-${++n}`;
+    sessions.set(id, group);
+    types.set(id, mti);
+    if (other) links.set(id, { deltaMs: Math.abs(other.timestampMs - line.timestampMs), ambiguous });
+  });
   return links;
 }
 
