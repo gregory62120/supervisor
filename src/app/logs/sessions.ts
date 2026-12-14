@@ -199,42 +199,142 @@ function linkCallers(sessions: Map<string, Parsed[]>, parsed: Parsed[], link: Ca
   return links;
 }
 
+// Longueurs des champs ISO 8583 jusqu'au 37 ; -2 / -3 : longueur variable annoncée sur 2 / 3 chiffres.
+const ISO_LENGTHS = [0, 0, -2, 6, 12, 12, 12, 10, 8, 8, 8, 6, 6, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 2, 2, 1, 9, 9, 9, 9, -2, -2, -2, -2, -3, 12];
+
+/** Champs qui identifient une transaction : date d'envoi (7), numéro d'audit (11) et référence (37). */
+export function isoKeys(text: string): { f7?: string; f11?: string; f37?: string } {
+  const m = /ISO\d{9}\d{4}([0-9A-Fa-f]{16})(.*)/.exec(text);
+  if (!m) return {};
+  let bits = BigInt('0x' + m[1]).toString(2).padStart(64, '0');
+  let data = m[2];
+  if (bits[0] === '1') data = data.slice(16);
+  const fields: Record<number, string> = {};
+  for (let f = 2; f < ISO_LENGTHS.length; f++) {
+    if (bits[f - 1] !== '1') continue;
+    let length = ISO_LENGTHS[f];
+    if (length < 0) {
+      const digits = -length;
+      length = Number(data.slice(0, digits));
+      data = data.slice(digits);
+    }
+    if (!Number.isFinite(length) || data.length < length) break;
+    fields[f] = data.slice(0, length);
+    data = data.slice(length);
+  }
+  return { f7: fields[7], f11: fields[11], f37: fields[37] };
+}
+
+/** Deux messages de la même transaction : les champs présents des deux côtés doivent concorder. */
+function sameTransaction(a: ReturnType<typeof isoKeys>, b: ReturnType<typeof isoKeys>) {
+  return (['f7', 'f11', 'f37'] as const).every((k) => !a[k] || !b[k] || a[k] === b[k]);
+}
+
+interface Message {
+  id: string;
+  line: Parsed;
+  mti: string;
+  keys: ReturnType<typeof isoKeys>;
+  other?: Parsed;
+  /** Fin de la période pendant laquelle le traitement peut avoir lieu. */
+  endMs: number;
+  /** Demande de transaction reçue (ni réponse, ni gestion du réseau 08xx) : elle seule déclenche un traitement. */
+  processes: boolean;
+  served: boolean;
+  ambiguous: boolean;
+}
+
+/** Lignes d'un même traitement : un identifiant de requête, ou un appel sans identifiant et ses suites. */
+interface Unit {
+  lines: Parsed[];
+  startMs: number;
+  /** Contient l'appel à l'autorisation : au plus un traitement de ce genre par message. */
+  authorization: boolean;
+}
+
 /**
- * Un message reçu sans identifiant forme sa propre session. Réponse reçue (0110, 0810…) : on y joint la demande
- * envoyée juste avant. Demande reçue (0100, 0800…) : on y joint tout ce que fait l'application jusqu'à sa réponse.
+ * Un message reçu sans identifiant forme sa propre session, avec le message envoyé qui lui répond (ou qu'il
+ * confirme). Les traitements sont ensuite répartis entre les demandes reçues : d'abord ceux qui citent la
+ * référence ou le numéro d'audit du message, puis les autres dans l'ordre d'arrivée.
  */
 function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types: Map<string, string>, trigger: RegExp, ex: MessageExchange) {
   const lines = parsed.filter((l) => same(l.application, ex.application)).sort((a, b) => a.timestampMs - b.timestampMs || a.seq - b.seq);
-  const links = new Map<string, Session['link']>();
   const taken = new Set<Parsed>();
   const mtiOf = (re: RegExp, l: Parsed) => re.exec(l.text)?.[1] ?? '';
   const offset = (mti: string, delta: number) => (mti ? String(Number(mti) + delta).padStart(4, '0') : '');
-  let n = 0;
+
+  const messages: Message[] = [];
   lines.forEach((line, i) => {
     if (line.id || !trigger.test(line.text)) return;
     const mti = mtiOf(trigger, line);
+    const keys = isoKeys(line.text);
     const isResponse = Number(mti[2]) % 2 === 1;
     const wanted = offset(mti, isResponse ? -10 : 10);
-    const near = (l: Parsed) => Math.abs(l.timestampMs - line.timestampMs) <= ex.maxMs;
-    const matches = (l: Parsed) => !l.id && !taken.has(l) && ex.sent.test(l.text) && (!wanted || mtiOf(ex.sent, l) === wanted);
-    const other = isResponse ? lines.slice(0, i).reverse().find((l) => near(l) && matches(l)) : lines.slice(i + 1).find((l) => near(l) && matches(l));
-    const group = [line, ...(other ? [other] : [])];
-    let ambiguous = false;
-    if (!isResponse && other) {
-      const between = lines.slice(i + 1, lines.indexOf(other));
-      ambiguous = between.some((l) => trigger.test(l.text));
-      // Le traitement : lignes sans identifiant, et requêtes dont l'identifiant apparaît entre la demande et la réponse.
-      const ids = new Set(between.map((l) => l.id).filter((id) => id && !sessions.has(id)));
-      group.push(...between.filter((l) => !l.id && !trigger.test(l.text) && !ex.sent.test(l.text) && !taken.has(l)));
-      group.push(...lines.filter((l) => ids.has(l.id) && !taken.has(l)));
-    }
-    group.forEach((l) => taken.add(l));
-    const id = `tcp-${++n}`;
-    sessions.set(id, group);
-    types.set(id, mti);
-    if (other) links.set(id, { deltaMs: Math.abs(other.timestampMs - line.timestampMs), ambiguous });
+    const matches = (l: Parsed) =>
+      !l.id && !taken.has(l) && ex.sent.test(l.text) && Math.abs(l.timestampMs - line.timestampMs) <= ex.maxMs &&
+      (!wanted || mtiOf(ex.sent, l) === wanted) && sameTransaction(keys, isoKeys(l.text));
+    const other = isResponse ? lines.slice(0, i).reverse().find(matches) : lines.slice(i + 1).find(matches);
+    taken.add(line);
+    if (other) taken.add(other);
+    messages.push({
+      id: `tcp-${messages.length + 1}`, line, mti, keys, other,
+      endMs: !isResponse && other ? other.timestampMs : line.timestampMs + ex.maxMs,
+      processes: !isResponse && !mti.startsWith('08'),
+      served: false, ambiguous: false,
+    });
   });
-  return links;
+  for (const m of messages) {
+    sessions.set(m.id, [m.line, ...(m.other ? [m.other] : [])]);
+    types.set(m.id, m.mti);
+  }
+
+  const byId = new Map<string, Parsed[]>();
+  const loose: Parsed[][] = [];
+  let current: Parsed[] | undefined;
+  for (const l of lines) {
+    if (taken.has(l) || trigger.test(l.text) || ex.sent.test(l.text)) continue;
+    if (l.id) {
+      if (!types.has(l.id)) byId.set(l.id, [...(byId.get(l.id) ?? []), l]);
+    } else if (OUT_CALL.test(l.text)) loose.push((current = [l]));
+    else if (current && !/\bTCP\b/.test(l.text)) current.push(l);
+    else loose.push([l]);
+  }
+  const units: Unit[] = [...byId.values(), ...loose]
+    .map((group) => ({
+      lines: group,
+      startMs: group[0].timestampMs,
+      authorization: group.some((l) => /authori[sz]ation/i.test(OUT_CALL.exec(l.text)?.[1] ?? '')),
+    }))
+    .sort((a, b) => a.startMs - b.startMs);
+
+  const candidates = (u: Unit) => messages.filter((m) => m.processes && u.startMs >= m.line.timestampMs && u.startMs <= m.endMs);
+  const give = (u: Unit, m: Message) => {
+    sessions.get(m.id)!.push(...u.lines);
+    if (u.authorization) m.served = true;
+  };
+
+  const pending: Unit[] = [];
+  for (const u of units) {
+    const text = u.lines.map((l) => l.text).join('\n');
+    const quoted = (value?: string) => !!value && new RegExp(`(?<!\\d)${value.replace(/[^0-9A-Za-z]/g, '')}(?!\\d)`).test(text);
+    const all = messages.filter((m) => m.processes && Math.abs(u.startMs - m.line.timestampMs) <= ex.maxMs);
+    const byReference = all.filter((m) => quoted(m.keys.f37));
+    const exact = byReference.length ? byReference : all.filter((m) => quoted(m.keys.f11));
+    if (exact.length === 1 && !(u.authorization && exact[0].served)) give(u, exact[0]);
+    else pending.push(u);
+  }
+  for (const u of pending) {
+    const open = candidates(u).filter((m) => !u.authorization || !m.served);
+    if (u.authorization) {
+      if (!open.length) continue;
+      if (open.length > 1) open[0].ambiguous = true;
+      give(u, open[0]);
+    } else if (open.length === 1) give(u, open[0]);
+  }
+
+  return new Map<string, Session['link']>(
+    messages.filter((m) => m.other).map((m) => [m.id, { deltaMs: Math.abs(m.other!.timestampMs - m.line.timestampMs), ambiguous: m.ambiguous }]),
+  );
 }
 
 const OUT_CALL = /Creating (?:GET|POST|PUT|PATCH|DELETE) request for api=\[[^\]]*\] url=\[https?:\/\/[^/\]]+([^\]?]*)/;
