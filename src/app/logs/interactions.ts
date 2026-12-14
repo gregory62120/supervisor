@@ -1,14 +1,32 @@
 import type { SessionLine } from './sessions';
 import { formatXml } from './xml';
 
-export type Side = 'front' | 'back';
+/** Identifiant d'une application de l'équipe dans le schéma. */
+export type Side = 'front' | 'back' | 'tcp' | 'card';
+
+/** Une application de l'équipe, dessinée dans le cadre central, dans l'ordre de la chaîne d'appels. */
+export interface Member {
+  id: Side;
+  application: string;
+  /** Sous-titre affiché dans sa boîte. */
+  role: string;
+  /** Reconnaît les lignes de cette application. */
+  match: RegExp;
+  /** Codes d'API (api=[X]) qui désignent cette application quand une autre l'appelle. */
+  apiCode?: RegExp;
+}
+
+export const THREE_DS_TEAM: Member[] = [
+  { id: 'front', application: 'secure-protocol-application', role: 'front 3DS', match: /secure/i },
+  { id: 'back', application: 'bicei-api', role: 'back', match: /bicei-api/i, apiCode: /^BICEI/ },
+];
 
 /** Un appel, dans l'ordre chronologique (appels consécutifs identiques fusionnés). */
 export interface Step {
   n: number;
-  /** Application qui appelle : front (secure-protocol-application) ou back (bicei-api). */
+  /** Application de l'équipe qui appelle. */
   from: Side;
-  /** Cible : 'BACK' pour le front → back, sinon identifiant du système extérieur. */
+  /** Cible : identifiant en majuscules d'une application de l'équipe ('BACK'…), sinon du système extérieur. */
   to: string;
   name: string;
   kind: 'partner' | 'api' | 'db' | 'internal';
@@ -50,6 +68,8 @@ export interface Flow {
   /** Tous les appels (front → back compris) dans l'ordre chronologique. */
   steps: Step[];
   hasFront: boolean;
+  /** Applications de l'équipe qui ont des logs ou sont appelées. */
+  seen: Side[];
   /** Erreurs qu'on ne peut pas rattacher à un appel extérieur : elles restent sur l'application. */
   appErrors: Record<Side, string[]>;
 }
@@ -99,10 +119,11 @@ function apiName(code: string): string {
 }
 
 /** Déduit les interactions d'une session à partir de ses lignes (ordre chronologique). */
-export function analyse(lines: SessionLine[]): Flow {
+export function analyse(lines: SessionLine[], team: Member[] = THREE_DS_TEAM): Flow {
   const externals = new Map<string, Interaction>();
   const steps: Step[] = [];
-  let hasFront = false;
+  const seen = new Set<Side>();
+  const fallback = team.find((m) => m.id === 'back') ?? team[0];
 
   const add = (
     from: Side, to: string, name: string, kind: Step['kind'], protocol: string, time: string, label: string, url?: string,
@@ -127,7 +148,7 @@ export function analyse(lines: SessionLine[]): Flow {
     if (kind !== 'db') lastHttp[from] = steps[steps.length - 1];
   };
 
-  const appErrors: Record<Side, string[]> = { front: [], back: [] };
+  const appErrors = Object.fromEntries(team.map((m) => [m.id, [] as string[]])) as Record<Side, string[]>;
   const lastCall: Partial<Record<Side, Step>> = {};
   /** Dernier appel non SQL : c'est lui que concernent corps, statut et erreurs qui suivent. */
   const lastHttp: Partial<Record<Side, Step>> = {};
@@ -157,8 +178,8 @@ export function analyse(lines: SessionLine[]): Flow {
   };
 
   for (const l of lines) {
-    const from: Side = /secure/i.test(l.application) ? 'front' : 'back';
-    if (from === 'front') hasFront = true;
+    const from = (team.find((m) => m.match.test(l.application)) ?? fallback).id;
+    seen.add(from);
     attach(from, l.text);
     if (l.level === 'ERROR' || l.level === 'FATAL' || SOAP_FAILED.test(l.text)) {
       addError(from, l);
@@ -167,8 +188,10 @@ export function analyse(lines: SessionLine[]): Flow {
     const rest = REST.exec(l.text);
     if (rest) {
       const path = rest[3].replace(/\/\d{3,}/g, '/…');
-      if (from === 'front' && rest[2].startsWith('BICEI')) {
-        add(from, 'BACK', 'bicei-api', 'internal', 'REST', l.time, `${rest[1]} ${path.replace(/^.*\//, '')}`, fullUrl(l.text));
+      const callee = team.find((m) => m.id !== from && m.apiCode?.test(rest[2]));
+      if (callee) {
+        seen.add(callee.id);
+        add(from, callee.id.toUpperCase(), callee.application, 'internal', 'REST', l.time, `${rest[1]} ${path.replace(/^.*\//, '')}`, fullUrl(l.text));
       } else {
         add(from, rest[2], apiName(rest[2]), 'api', 'REST', l.time, `${rest[1]} ${path}`, fullUrl(l.text));
       }
@@ -184,7 +207,7 @@ export function analyse(lines: SessionLine[]): Flow {
       add(from, table ? `DB:${table}:${op}` : `DB:${op}`, table || 'Base de données', 'db', `SQL ${op}`, l.time, op);
     }
   }
-  return { externals: [...externals.values()], steps, hasFront, appErrors };
+  return { externals: [...externals.values()], steps, hasFront: seen.has('front'), seen: [...seen], appErrors };
 }
 
 /** Raccourci : uniquement les systèmes extérieurs. */

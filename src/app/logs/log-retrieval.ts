@@ -1,6 +1,7 @@
 import { analyse, exchangeText, type Step } from './interactions';
 import { layout } from './flow-diagram';
 import { DatePipe } from '@angular/common';
+import { ActivatedRoute } from '@angular/router';
 import { Component, DestroyRef, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { buildFiles, type AggregatorEvent } from './aggregator-connection';
@@ -53,8 +54,12 @@ export class LogRetrieval {
   protected readonly urlInput = signal(this.aggregator.url());
   protected readonly envIds = signal<ReadonlySet<string>>(new Set());
   protected readonly unlinked = signal(0);
-  protected readonly tools = TOOLS;
-  protected readonly toolId = signal(TOOLS[0].id);
+  /** Onglet dédié à un outil (ex. Authorizations) : donné par la route. */
+  protected readonly ownTool = TOOLS.find((t) => t.id === inject(ActivatedRoute, { optional: true })?.snapshot.data['tool']);
+  protected readonly tools = TOOLS.filter((t) => !t.ownTab);
+  protected readonly toolId = signal(this.ownTool?.id ?? TOOLS[0].id);
+  /** Messages déclencheurs sans identifiant de requête : impossibles à regrouper en session. */
+  protected readonly orphans = signal(0);
   protected readonly tool = computed(() => TOOLS.find((t) => t.id === this.toolId()) ?? TOOLS[0]);
   protected readonly date = signal(new Date().toISOString().slice(0, 10));
   protected readonly results = signal<AppResult[] | null>(null);
@@ -63,7 +68,7 @@ export class LogRetrieval {
   protected readonly errorsOnly = signal(false);
   protected readonly openIds = signal<ReadonlySet<string>>(new Set());
   protected readonly limit = signal(100);
-  protected readonly types = computed(() => [...new Set(this.sessions().map((s) => s.type))].sort());
+  protected readonly types = computed(() => [...new Set(this.sessions().map((s) => s.type).filter(Boolean))].sort());
   protected readonly visibleSessions = computed(() => {
     const shown = this.sessions().filter((s) => (!this.typeFilter() || s.type === this.typeFilter()) && (!this.errorsOnly() || s.errors > 0));
     // En direct, les sessions les plus récentes d'abord : les nouvelles apparaissent en haut.
@@ -343,7 +348,12 @@ export class LogRetrieval {
     const filter = this.tool().filter;
     if (!filter) return;
     this.sessions.set(buildSessions(this.collected, filter));
+    this.countOrphans(filter.trigger);
     if (filter.link) this.unlinked.set(countUnlinkedCalls(this.collected, this.sessions(), filter.link));
+  }
+
+  private countOrphans(trigger: RegExp) {
+    this.orphans.set(this.collected.filter((e) => trigger.test(e.raw) && !e.raw.split('|')[2]?.trim()).length);
   }
 
   protected chooseTool(id: string) {
@@ -364,6 +374,7 @@ export class LogRetrieval {
     this.tcpTimes.set([]);
     this.tcpErrors.set([]);
     this.unlinked.set(0);
+    this.orphans.set(0);
     this.typeFilter.set('');
     this.errorsOnly.set(false);
     this.openIds.set(new Set());
@@ -374,7 +385,11 @@ export class LogRetrieval {
   protected readonly xml = signal<{ title: string; text: string } | null>(null);
   protected readonly copyStatus = signal('');
   protected readonly extractXml = extractXml;
-  protected readonly diagram = (lines: SessionLine[]) => { const f = analyse(lines); return { flow: f, d: layout(f) }; };
+  protected readonly diagram = (lines: SessionLine[]) => {
+    const team = this.tool().diagram?.team;
+    const f = analyse(lines, team);
+    return { flow: f, d: layout(f, team) };
+  };
 
   protected readonly exchangeSteps = (steps: Step[]) => steps.filter((st) => st.kind !== 'db');
   protected readonly hasExchange = (st: Step) => !!(st.request || st.response || st.error || st.status);
@@ -476,6 +491,7 @@ export class LogRetrieval {
       if (filter) {
         // Seules les sessions repérées par le filtre sont conservées : rien n'est téléchargé d'office.
         this.sessions.set(buildSessions(collected, filter));
+        this.countOrphans(filter.trigger);
         if (filter.link) this.unlinked.set(countUnlinkedCalls(collected, this.sessions(), filter.link));
         if (this.live()) this.follow();
       } else if (conn) {
