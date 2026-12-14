@@ -11,6 +11,13 @@ export interface SessionFilter {
   link?: CallLink;
   /** Rattachement par l'heure des traitements asynchrones qui n'ont pas d'identifiant de requête. */
   background?: BackgroundLink;
+  /** Suit les appels de la session vers une autre application dont l'identifiant de requête diffère (dans l'ordre). */
+  follow?: FollowLink[];
+}
+
+export interface FollowLink {
+  from: string;
+  to: string;
 }
 
 export interface BackgroundLink {
@@ -108,6 +115,7 @@ export function buildSessions(events: SourceEvent[], filter: SessionFilter): Ses
   }
 
   const links = filter.link ? linkCallers(byId, parsed, filter.link) : new Map<string, Session['link']>();
+  for (const f of filter.follow ?? []) for (const [id, link] of followCalls(byId, parsed, f)) links.set(id, link);
   if (filter.background) linkBackground(byId, parsed, types, filter.background);
 
   return [...byId.entries()]
@@ -175,6 +183,46 @@ function linkCallers(sessions: Map<string, Parsed[]>, parsed: Parsed[], link: Ca
     if (!list?.length) continue;
     const distance = (o: { call: Parsed }) => Math.abs(line.timestampMs - o.call.timestampMs);
     sessions.get(list.reduce((best, o) => (distance(o) < distance(best) ? o : best)).id)!.push(line);
+  }
+  return links;
+}
+
+const OUT_CALL = /Creating (?:GET|POST|PUT|PATCH|DELETE) request for api=\[[^\]]*\] url=\[https?:\/\/[^/\]]+([^\]?]*)/;
+const IN_CALL = /HttpTrace .*url=\[([^\]?]*)[^\]]*\] .*date=\[([^\]]+)\]/;
+
+/**
+ * Appel sortant d'une session → requête reçue par l'application appelée : même chemin, heure la plus proche.
+ * Toutes les lignes portant l'identifiant de la requête reçue rejoignent la session.
+ */
+function followCalls(sessions: Map<string, Parsed[]>, parsed: Parsed[], follow: FollowLink) {
+  const taken = new Set([...sessions.values()].flat());
+  const received = parsed.flatMap((line) => {
+    const m = line.id && !taken.has(line) && same(line.application, follow.to) ? IN_CALL.exec(line.text) : null;
+    return m ? [{ id: line.id, path: m[1], startMs: toMs(m[2]) }] : [];
+  });
+  const candidates: { session: string; call: Parsed; callee: string; deltaMs: number }[] = [];
+  for (const [session, lines] of sessions) {
+    for (const call of lines) {
+      const out = same(call.application, follow.from) ? OUT_CALL.exec(call.text) : null;
+      if (!out) continue;
+      for (const r of received) {
+        const deltaMs = r.startMs - toMs(call.time);
+        if (r.path === out[1] && deltaMs >= MIN_DELTA_MS && deltaMs <= MAX_DELTA_MS) candidates.push({ session, call, callee: r.id, deltaMs });
+      }
+    }
+  }
+  candidates.sort((a, b) => Math.abs(a.deltaMs) - Math.abs(b.deltaMs));
+
+  const links = new Map<string, Session['link']>();
+  const calls = new Set<Parsed>();
+  const callees = new Set<string>();
+  for (const c of candidates) {
+    if (calls.has(c.call) || callees.has(c.callee)) continue;
+    calls.add(c.call);
+    callees.add(c.callee);
+    const rivals = candidates.filter((o) => (o.call === c.call) !== (o.callee === c.callee) && Math.abs(o.deltaMs) - Math.abs(c.deltaMs) < CLOSE_MS);
+    links.set(c.session, { deltaMs: c.deltaMs, ambiguous: rivals.length > 0 || !!links.get(c.session)?.ambiguous });
+    sessions.get(c.session)!.push(...parsed.filter((l) => l.id === c.callee && same(l.application, follow.to) && !taken.has(l)));
   }
   return links;
 }

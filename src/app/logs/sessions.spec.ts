@@ -111,3 +111,22 @@ describe('traitement asynchrone (Nexi)', () => {
     expect(buildSessions(late, f)[0].lines).toHaveLength(1);
   });
 });
+
+describe('autorisations : suivi des appels entre applications', () => {
+  const auth = TOOLS.find((t) => t.id === 'authorizations')!.filter!;
+  const events = [
+    ev('bicei-application', 1, '2026-11-02 10:00:00.000|DEBUG|t1|BICEI-APPLICATION|c.Tcp|BICEI TCP message received: ISOxxxx'),
+    ev('bicei-application', 2, '2026-11-02 10:00:00.100|INFO|t1|BICEI-APPLICATION|c.ApiServiceImpl|Creating POST request for api=[BICEI] url=[https://h/bicei-api/v1/authorizations]'),
+    ev('bicei-api', 3, '2026-11-02 10:00:00.200|INFO|a1|BICEI-API|c.ApiServiceImpl|Creating GET request for api=[CARD] url=[https://h/card-api/v1/cards?x=1]'),
+    ev('card-api', 4, '2026-11-02 10:00:00.300|INFO|c1|CARD-API|c.Filter|HttpTrace url=[/card-api/v1/cards] status=[200] date=[2026-11-02T10:00:00.220]'),
+    ev('bicei-api', 5, '2026-11-02 10:00:00.500|INFO|a1|BICEI-API|c.Filter|HttpTrace url=[/bicei-api/v1/authorizations] status=[200] date=[2026-11-02T10:00:00.120]'),
+    ev('bicei-api', 6, '2026-11-02 10:05:00.000|INFO|a2|BICEI-API|c.Filter|HttpTrace url=[/bicei-api/v1/authorizations] status=[200] date=[2026-11-02T10:05:00.000]'),
+  ];
+
+  it('réunit les trois applications malgré des identifiants différents', () => {
+    const [session, ...others] = buildSessions(events, auth);
+    expect(others).toEqual([]);
+    expect(session.lines.map((l) => l.application)).toEqual(['bicei-application', 'bicei-application', 'bicei-api', 'card-api', 'bicei-api']);
+    expect(session.link?.ambiguous).toBe(false);
+  });
+});
