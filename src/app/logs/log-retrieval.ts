@@ -84,7 +84,7 @@ export class LogRetrieval {
     const intervalMs = Math.max(this.intervalSec(), 0.01) * 1000;
     // En direct sur le jour courant, l'absence de nouveaux messages doit elle-même apparaître comme une déconnexion.
     const today = new Date().toISOString().slice(0, 10) === this.date();
-    return analyseConnectivity(this.tcpTimes(), intervalMs, this.toleranceFactor(), this.live() && today ? this.now() : undefined, this.tcpErrors());
+    return analyseConnectivity(this.tcpTimes(), intervalMs, this.toleranceFactor(), this.live() && today && this.liveState().connected ? this.now() : undefined, this.tcpErrors());
   });
   /** Ce que la détection a vu : de quoi comprendre pourquoi des messages ne seraient pas reconnus. */
   protected readonly tcpDiag = signal<{ matched: number; errors: number; badTime: number; sample: string; unmatched: string[] }>({ matched: 0, errors: 0, badTime: 0, sample: '', unmatched: [] });
@@ -96,6 +96,13 @@ export class LogRetrieval {
   protected readonly live = signal(false);
   protected readonly liveState = signal<{ connected: boolean; received: number; last: string }>({ connected: false, received: 0, last: '' });
   private readonly destroyRef = inject(DestroyRef);
+  /** Notification navigateur à la déconnexion (et à la reconnexion) en temps réel. */
+  protected readonly notify = signal(false);
+  protected readonly notifyDenied = signal(false);
+  private alerted: number | null = null;
+  /** Flux de logs injoignable : ce n'est pas une déconnexion du canal, mais on le signale. */
+  private feedDownSince: number | null = null;
+  private feedAlerted = false;
   private collected: SourceEvent[] = [];
   private seen = new Set<string>();
   private followers: (() => void)[] = [];
@@ -133,6 +140,60 @@ export class LogRetrieval {
       const timer = setInterval(() => this.now.set(Date.now()), 1000);
       onCleanup(() => clearInterval(timer));
     });
+    effect(() => {
+      const connected = this.liveState().connected;
+      const now = this.now();
+      if (!this.live()) {
+        this.feedDownSince = null;
+        this.feedAlerted = false;
+        return;
+      }
+      if (connected) {
+        if (this.feedAlerted && this.notify()) this.alert(`${this.tool().name} : logs de nouveau disponibles`, 'La récupération des logs a repris.');
+        this.feedDownSince = null;
+        this.feedAlerted = false;
+      } else {
+        this.feedDownSince ??= now;
+        // Délai de grâce : la connexion initiale et les reconnexions rapides ne sont pas des incidents.
+        if (!this.feedAlerted && now - this.feedDownSince > 10_000) {
+          this.feedAlerted = true;
+          if (this.notify()) this.alert(`${this.tool().name} : problème de récupération des logs`, 'Le flux de logs est injoignable. L’état du canal est inconnu, ce n’est pas compté comme une déconnexion.');
+        }
+      }
+    });
+    effect(() => {
+      const c = this.connectivity();
+      // Flux coupé : l'état du canal est inconnu, ni déconnexion ni reconnexion à annoncer.
+      if (!this.live() || !this.notify() || !c || !this.liveState().connected) return;
+      const last = c.periods[c.periods.length - 1];
+      const down = last?.state === 'disconnected' && last.ongoing ? last : null;
+      if (down && this.alerted !== down.startMs) {
+        this.alerted = down.startMs;
+        this.alert(`${this.tool().name} : canal déconnecté`, `Aucun message depuis ${new Date(down.startMs).toLocaleTimeString('fr-FR')}.`);
+      } else if (!down && this.alerted !== null) {
+        this.alerted = null;
+        this.alert(`${this.tool().name} : canal reconnecté`, 'Les messages arrivent de nouveau.');
+      }
+    });
+  }
+
+  protected async toggleNotify() {
+    if (this.notify()) {
+      this.notify.set(false);
+      return;
+    }
+    if (typeof Notification === 'undefined') {
+      this.notifyDenied.set(true);
+      return;
+    }
+    const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
+    this.notifyDenied.set(permission !== 'granted');
+    this.notify.set(permission === 'granted');
+  }
+
+  private alert(title: string, body: string) {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    new Notification(title, { body, requireInteraction: true });
   }
 
   private async run(action: () => Promise<void>) {
@@ -212,6 +273,11 @@ export class LogRetrieval {
           (events) => this.onLive(t.application, events),
           (up) => {
             this.connectedCount += up ? 1 : -1;
+            // Le rattrapage doit être pris en compte avant de recommencer à mesurer le silence.
+            if (up) {
+              clearTimeout(this.rebuildTimer);
+              this.rebuild();
+            }
             this.liveState.update((s) => ({ ...s, connected: this.connectedCount >= this.targets.length }));
           },
         ),
