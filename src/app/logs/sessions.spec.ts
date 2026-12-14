@@ -130,3 +130,28 @@ describe('autorisations : suivi des appels entre applications', () => {
     expect(session.link?.ambiguous).toBe(false);
   });
 });
+
+describe('autorisations : messages TCP sans identifiant de requête', () => {
+  const auth = TOOLS.find((t) => t.id === 'authorizations')!.filter!;
+  const tcp = (seq: number, time: string, text: string) => ev('bicei-application', seq, `2026-11-02 ${time}|INFO||BICEI-APPLICATION|c.e.b.t.transport.Socket|${text}`);
+
+  it('associe une réponse 0810 à la demande envoyée juste avant', () => {
+    const [s, ...others] = buildSessions([
+      tcp(1, '10:00:00.000', 'BICEI TCP message sent: ISO006000060080082200000000'),
+      tcp(2, '10:00:00.200', 'BICEI TCP message received: ISO006000066081082200000'),
+    ], auth);
+    expect(others).toEqual([]);
+    expect([s.type, s.lines.length, s.link?.deltaMs]).toEqual(['0810', 2, 200]);
+  });
+
+  it('suit une demande 0100 reçue jusqu’à sa réponse, appel à bicei-api compris', () => {
+    const [s] = buildSessions([
+      tcp(1, '10:00:00.000', 'BICEI TCP message received: ISO006000060010072300000'),
+      tcp(2, '10:00:00.100', 'Creating POST request for api=[BICEI] url=[https://h/bicei-api/v1/authorizations]'),
+      ev('bicei-api', 3, '2026-11-02 10:00:00.400|INFO|a1|BICEI-API|c.F|HttpTrace url=[/bicei-api/v1/authorizations] date=[2026-11-02T10:00:00.120]'),
+      tcp(4, '10:00:00.500', 'BICEI TCP message sent: ISO006000060011072300000'),
+    ], auth);
+    expect(s.type).toBe('0100');
+    expect(s.lines.map((l) => l.application)).toEqual(['bicei-application', 'bicei-application', 'bicei-api', 'bicei-application']);
+  });
+});

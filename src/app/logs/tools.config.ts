@@ -20,8 +20,6 @@ export interface Tool {
   diagram?: { team: Member[]; teamLabel: string; client: string };
   /** Message affiché quand aucune session n'est trouvée. */
   empty?: string;
-  /** L'outil a son propre onglet : il n'apparaît pas dans « Analyse log ». */
-  ownTab?: boolean;
 }
 
 export const TOOLS: Tool[] = [
@@ -69,12 +67,13 @@ export const TOOLS: Tool[] = [
   {
     id: 'authorizations',
     name: 'Authorizations',
-    ownTab: true,
     applications: ['bicei-application', 'bicei-api', 'card-api'],
     // Une autorisation commence par la réception d'un message TCP ; même identifiant de requête ensuite,
     // et à défaut on suit les appels d'une application à la suivante.
     filter: {
-      trigger: /BICEI TCP message received:/,
+      // Le type ISO 8583 (0100, 0810…) suit les 9 chiffres d'en-tête : « ISO006000066 0810 … ».
+      trigger: /BICEI TCP message received:\s*(?:ISO\d{9}(\d{4}))?/,
+      messages: { application: 'bicei-application', sent: /BICEI TCP message sent:\s*(?:ISO\d{9}(\d{4}))?/, maxMs: 30000 },
       follow: [
         { from: 'bicei-application', to: 'bicei-api' },
         { from: 'bicei-api', to: 'card-api' },
@@ -89,6 +88,6 @@ export const TOOLS: Tool[] = [
       teamLabel: 'NOTRE ÉQUIPE',
       client: 'Canal TCP',
     },
-    empty: 'Aucune ligne « BICEI TCP message received: » avec un identifiant de requête ce jour-là.',
+    empty: 'Aucune ligne « BICEI TCP message received: » ce jour-là.',
   },
 ];
