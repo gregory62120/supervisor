@@ -154,4 +154,45 @@ describe('autorisations : messages TCP sans identifiant de requête', () => {
     expect(s.type).toBe('0100');
     expect(s.lines.map((l) => l.application)).toEqual(['bicei-application', 'bicei-application', 'bicei-api', 'bicei-application']);
   });
+
+  const call = 'Creating POST request for api=[BICEI] url=[https://h/bicei-api/v1/authorization]';
+  const msg = (dir: string, mti: string, stan: string) => `BICEI TCP message ${dir}: ISO006000060${mti}02200000000000001214204929${stan}`;
+  const calls = (s: { lines: { text: string }[] }) => s.lines.filter((l) => l.text.includes('/authorization]')).length;
+  const unit = (seq: number, time: string, id: string, body: string) => [
+    ev('bicei-application', seq, `2026-11-02 ${time}|INFO|${id}|BICEI-APPLICATION|c.Api|${call}`),
+    ev('bicei-application', seq + 1, `2026-11-02 ${time}|INFO|${id}|BICEI-APPLICATION|c.Api|Request body=[${body}]`),
+  ];
+
+  it('donne un seul appel à chacune de deux autorisations qui se chevauchent', () => {
+    const sessions = buildSessions([
+      tcp(1, '10:00:00.000', msg('received', '0100', '111111')),
+      tcp(2, '10:00:00.010', msg('received', '0100', '222222')),
+      ...unit(3, '10:00:00.100', 'x', '{}'),
+      ...unit(5, '10:00:00.110', 'y', '{}'),
+      tcp(7, '10:00:00.500', msg('sent', '0110', '222222')),
+      tcp(8, '10:00:00.600', msg('sent', '0110', '111111')),
+    ], auth);
+    expect(sessions.map(calls)).toEqual([1, 1]);
+    expect(sessions.map((s) => s.link?.deltaMs)).toEqual([600, 490]);
+  });
+
+  it('suit le numéro d’audit cité dans la requête, même si l’ordre est inversé', () => {
+    const sessions = buildSessions([
+      tcp(1, '10:00:00.000', msg('received', '0100', '111111')),
+      tcp(2, '10:00:00.010', msg('received', '0100', '222222')),
+      ...unit(3, '10:00:00.100', 'x', '{"stan":"222222"}'),
+      ...unit(5, '10:00:00.110', 'y', '{"stan":"111111"}'),
+    ], auth);
+    expect(sessions.map((s) => s.lines.find((l) => l.text.startsWith('Request body'))!.text)).toEqual(['Request body=[{"stan":"111111"}]', 'Request body=[{"stan":"222222"}]']);
+  });
+
+  it('ne laisse pas un test de ligne 0800 prendre l’appel d’une autorisation', () => {
+    const sessions = buildSessions([
+      tcp(1, '10:00:00.000', msg('received', '0800', '333333')),
+      tcp(2, '10:00:00.010', msg('received', '0100', '111111')),
+      ...unit(3, '10:00:00.100', 'x', '{}'),
+      tcp(5, '10:00:00.200', msg('sent', '0810', '333333')),
+    ], auth);
+    expect(sessions.map((s) => [s.type, calls(s)])).toEqual([['0800', 0], ['0100', 1]]);
+  });
 });
