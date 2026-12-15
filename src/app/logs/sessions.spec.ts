@@ -196,19 +196,17 @@ describe('autorisations : messages TCP sans identifiant de requête', () => {
     expect(sessions.map((s) => [s.type, calls(s)])).toEqual([['0800', 0], ['0100', 1]]);
   });
 
-  it('rattache le traitement de bicei-api par son « message sent » (même numéro d’audit), quel que soit l’ordre', () => {
-    const api = (seq: number, time: string, id: string, text: string) => ev('bicei-api', seq, `2026-11-02 ${time}|INFO|${id}|BICEI-API|c.Api|${text}`);
+  it('rattache le traitement qui se termine par « message sent » (même numéro d’audit), quel que soit l’ordre', () => {
+    const app = (seq: number, time: string, id: string, text: string) => ev('bicei-application', seq, `2026-11-02 ${time}|INFO|${id}|BICEI-APPLICATION|c.Api|${text}`);
     const sessions = buildSessions([
       tcp(1, '10:00:00.000', msg('received', '0100', '111111')),
       tcp(2, '10:00:00.010', msg('received', '0100', '222222')),
       ...unit(3, '10:00:00.100', 'x', '{}'),
       ...unit(5, '10:00:00.110', 'y', '{}'),
-      api(7, '10:00:00.300', 'b2', 'HttpTrace url=[/bicei-api/v1/authorization] date=[2026-11-02T10:00:00.115]'),
-      api(8, '10:00:00.310', 'b2', msg('sent', '0110', '222222')),
-      api(9, '10:00:00.320', 'b1', 'HttpTrace url=[/bicei-api/v1/authorization] date=[2026-11-02T10:00:00.105]'),
-      api(10, '10:00:00.330', 'b1', msg('sent', '0110', '111111')),
+      app(7, '10:00:00.300', 'y', msg('sent', '0110', '222222')),
+      app(8, '10:00:00.320', 'x', msg('sent', '0110', '111111')),
     ], auth);
-    expect(sessions.map((s) => s.lines.filter((l) => l.application === 'bicei-api').map((l) => l.time.slice(-3)))).toEqual([['320', '330'], ['300', '310']]);
+    expect(sessions.map((s) => s.lines.filter((l) => l.text.startsWith('BICEI TCP message sent')).map((l) => l.text.slice(-6)))).toEqual([['111111'], ['222222']]);
     expect(sessions.map(calls)).toEqual([1, 1]);
     expect(sessions.map((s) => s.link?.ambiguous)).toEqual([false, false]);
   });
