@@ -242,6 +242,9 @@ interface Message {
   processes: boolean;
   served: boolean;
   ambiguous: boolean;
+  /** Traitement d'une autre application dont la réponse envoyée porte ce même message ISO : lien exact. */
+  claimed: Parsed[];
+  reply?: Parsed;
 }
 
 /** Lignes d'un même traitement : un identifiant de requête, ou un appel sans identifiant et ses suites. */
@@ -280,11 +283,30 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
       id: `tcp-${messages.length + 1}`, line, mti, keys, other,
       endMs: !isResponse && other ? other.timestampMs : line.timestampMs + ex.maxMs,
       processes: !isResponse && !mti.startsWith('08'),
-      served: false, ambiguous: false,
+      served: false, ambiguous: false, claimed: [],
     });
   });
+
+  // Une autre application (bicei-api) termine son traitement par « message sent » : même transaction, lien exact.
+  const claimedIds = new Set<string>();
+  const sentElsewhere = parsed.filter((l) => l.id && !same(l.application, ex.application) && ex.sent.test(l.text));
+  for (const m of messages.filter((x) => x.processes && x.keys.f11)) {
+    const wanted = offset(m.mti, 10);
+    const reply = sentElsewhere
+      .filter((l) => {
+        const keys = isoKeys(l.text);
+        return !claimedIds.has(l.id) && !types.has(l.id) && keys.f11 === m.keys.f11 && sameTransaction(m.keys, keys) &&
+          (!wanted || mtiOf(ex.sent, l) === wanted) && l.timestampMs >= m.line.timestampMs - 2000 && l.timestampMs - m.line.timestampMs <= ex.maxMs;
+      })
+      .sort((a, b) => a.timestampMs - b.timestampMs)[0];
+    if (!reply) continue;
+    claimedIds.add(reply.id);
+    m.reply = reply;
+    m.endMs = Math.max(m.endMs, reply.timestampMs);
+    m.claimed = parsed.filter((l) => l.id === reply.id);
+  }
   for (const m of messages) {
-    sessions.set(m.id, [m.line, ...(m.other ? [m.other] : [])]);
+    sessions.set(m.id, [m.line, ...(m.other ? [m.other] : []), ...m.claimed]);
     types.set(m.id, m.mti);
   }
 
@@ -294,7 +316,7 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
   for (const l of lines) {
     if (taken.has(l) || trigger.test(l.text) || ex.sent.test(l.text)) continue;
     if (l.id) {
-      if (!types.has(l.id)) byId.set(l.id, [...(byId.get(l.id) ?? []), l]);
+      if (!types.has(l.id) && !claimedIds.has(l.id)) byId.set(l.id, [...(byId.get(l.id) ?? []), l]);
     } else if (OUT_CALL.test(l.text)) loose.push((current = [l]));
     else if (current && !/\bTCP\b/.test(l.text)) current.push(l);
     else loose.push([l]);
@@ -325,6 +347,25 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
   }
   for (const u of pending) {
     const open = candidates(u).filter((m) => !u.authorization || !m.served);
+    // L'appel de l'autorisation part vers le traitement déjà rattaché : même chemin, heure de réception la plus proche.
+    if (u.authorization) {
+      const call = u.lines.find((l) => OUT_CALL.test(l.text))!;
+      const path = OUT_CALL.exec(call.text)![1];
+      const scored = open
+        .map((m) => {
+          const deltas = m.claimed.flatMap((l) => {
+            const r = IN_CALL.exec(l.text);
+            return r && r[1] === path ? [toMs(r[2]) - toMs(call.time)] : [];
+          });
+          return { m, delta: deltas.filter((d) => d >= MIN_DELTA_MS && d <= MAX_DELTA_MS).sort((a, b) => Math.abs(a) - Math.abs(b))[0] };
+        })
+        .filter((x) => x.delta !== undefined)
+        .sort((a, b) => Math.abs(a.delta!) - Math.abs(b.delta!));
+      if (scored.length) {
+        give(u, scored[0].m);
+        continue;
+      }
+    }
     if (u.authorization) {
       if (!open.length) continue;
       if (open.length > 1) open[0].ambiguous = true;
@@ -333,7 +374,7 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
   }
 
   return new Map<string, Session['link']>(
-    messages.filter((m) => m.other).map((m) => [m.id, { deltaMs: Math.abs(m.other!.timestampMs - m.line.timestampMs), ambiguous: m.ambiguous }]),
+    messages.filter((m) => m.other || m.reply).map((m) => [m.id, { deltaMs: Math.abs((m.other ?? m.reply)!.timestampMs - m.line.timestampMs), ambiguous: m.ambiguous && !m.reply }]),
   );
 }
 
