@@ -242,7 +242,7 @@ interface Message {
   processes: boolean;
   served: boolean;
   ambiguous: boolean;
-  /** Traitement d'une autre application dont la réponse envoyée porte ce même message ISO : lien exact. */
+  /** Traitement (identifiant de requête) qui se termine par l'envoi de la réponse à ce message : lien exact. */
   claimed: Parsed[];
   reply?: Parsed;
 }
@@ -287,12 +287,13 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
     });
   });
 
-  // Une autre application (bicei-api) termine son traitement par « message sent » : même transaction, lien exact.
+  // Un traitement se termine par « message sent » : même transaction que le message reçu, donc lien exact.
+  // Toutes les lignes portant son identifiant (appel, base de données, autres applications) rejoignent la session.
   const claimedIds = new Set<string>();
-  const sentElsewhere = parsed.filter((l) => l.id && !same(l.application, ex.application) && ex.sent.test(l.text));
+  const sentWithId = parsed.filter((l) => l.id && !taken.has(l) && ex.sent.test(l.text));
   for (const m of messages.filter((x) => x.processes && x.keys.f11)) {
     const wanted = offset(m.mti, 10);
-    const reply = sentElsewhere
+    const reply = sentWithId
       .filter((l) => {
         const keys = isoKeys(l.text);
         return !claimedIds.has(l.id) && !types.has(l.id) && keys.f11 === m.keys.f11 && sameTransaction(m.keys, keys) &&
@@ -304,6 +305,7 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
     m.reply = reply;
     m.endMs = Math.max(m.endMs, reply.timestampMs);
     m.claimed = parsed.filter((l) => l.id === reply.id);
+    m.served = m.claimed.some((l) => /authori[sz]ation/i.test(OUT_CALL.exec(l.text)?.[1] ?? ''));
   }
   for (const m of messages) {
     sessions.set(m.id, [m.line, ...(m.other ? [m.other] : []), ...m.claimed]);
@@ -347,25 +349,6 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
   }
   for (const u of pending) {
     const open = candidates(u).filter((m) => !u.authorization || !m.served);
-    // L'appel de l'autorisation part vers le traitement déjà rattaché : même chemin, heure de réception la plus proche.
-    if (u.authorization) {
-      const call = u.lines.find((l) => OUT_CALL.test(l.text))!;
-      const path = OUT_CALL.exec(call.text)![1];
-      const scored = open
-        .map((m) => {
-          const deltas = m.claimed.flatMap((l) => {
-            const r = IN_CALL.exec(l.text);
-            return r && r[1] === path ? [toMs(r[2]) - toMs(call.time)] : [];
-          });
-          return { m, delta: deltas.filter((d) => d >= MIN_DELTA_MS && d <= MAX_DELTA_MS).sort((a, b) => Math.abs(a) - Math.abs(b))[0] };
-        })
-        .filter((x) => x.delta !== undefined)
-        .sort((a, b) => Math.abs(a.delta!) - Math.abs(b.delta!));
-      if (scored.length) {
-        give(u, scored[0].m);
-        continue;
-      }
-    }
     if (u.authorization) {
       if (!open.length) continue;
       if (open.length > 1) open[0].ambiguous = true;
