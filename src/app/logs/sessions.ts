@@ -225,9 +225,14 @@ export function isoKeys(text: string): { f7?: string; f11?: string; f37?: string
   return { f7: fields[7], f11: fields[11], f37: fields[37] };
 }
 
-/** Deux messages de la même transaction : les champs présents des deux côtés doivent concorder. */
+/**
+ * Deux messages de la même transaction : les champs présents des deux côtés doivent concorder.
+ * La date d'envoi (7) ne compte qu'en l'absence de numéro d'audit : l'hôte répond souvent avec sa propre
+ * horloge, décalée d'une seconde.
+ */
 function sameTransaction(a: ReturnType<typeof isoKeys>, b: ReturnType<typeof isoKeys>) {
-  return (['f7', 'f11', 'f37'] as const).every((k) => !a[k] || !b[k] || a[k] === b[k]);
+  const fields = a.f11 && b.f11 ? (['f11', 'f37'] as const) : (['f7', 'f11', 'f37'] as const);
+  return fields.every((k) => !a[k] || !b[k] || a[k] === b[k]);
 }
 
 interface Message {
