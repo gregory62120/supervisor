@@ -144,6 +144,18 @@ describe('autorisations : messages TCP sans identifiant de requête', () => {
     expect([s.type, s.lines.length, s.link?.deltaMs]).toEqual(['0810', 2, 200]);
   });
 
+  it("associe la réponse même si l'hôte y met sa propre heure", () => {
+    const echo = (dir: string, header: string, body: string) => `BICEI TCP message ${dir}: ISO0060000${header}`.concat(body);
+    const sessions = buildSessions(
+      [
+        tcp(1, '09:28:07.232', echo('sent', '60', '0800822000000000000004000000000000001216082807132038301')),
+        tcp(2, '09:28:07.337', echo('received', '66', '081082200000020000000400000000000000121608280613203800301')),
+      ],
+      auth,
+    );
+    expect(sessions.map((s) => s.lines.length)).toEqual([2]);
+  });
+
   it('suit une demande 0100 reçue jusqu’à sa réponse, appel à bicei-api compris', () => {
     const [s] = buildSessions([
       tcp(1, '10:00:00.000', 'BICEI TCP message received: ISO006000060010072300000'),
