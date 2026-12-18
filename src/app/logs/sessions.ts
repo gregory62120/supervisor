@@ -23,6 +23,11 @@ export interface MessageExchange {
   sent: RegExp;
   /** Délai maximal entre une demande et sa réponse. */
   maxMs: number;
+  /**
+   * Une autorisation s'arrête au message envoyé : rien n'est rattaché après, sauf les traitements dont le texte
+   * correspond à ce motif (ex. création de réservation), qui peuvent continuer jusqu'à maxMs plus tard.
+   */
+  after?: RegExp;
 }
 
 export interface FollowLink {
@@ -127,7 +132,8 @@ export function buildSessions(events: SourceEvent[], filter: SessionFilter): Ses
   const exchanged = filter.messages ? groupMessages(byId, parsed, types, filter.trigger, filter.messages) : new Map<string, Session['link']>();
   const links = filter.link ? linkCallers(byId, parsed, filter.link) : new Map<string, Session['link']>();
   for (const [id, link] of exchanged) links.set(id, link);
-  for (const f of filter.follow ?? []) for (const [id, link] of followCalls(byId, parsed, f)) links.set(id, link);
+  const ends = filter.messages ? sessionEnds(byId, filter.messages) : new Map<string, number>();
+  for (const f of filter.follow ?? []) for (const [id, link] of followCalls(byId, parsed, f, ends, filter.messages)) links.set(id, link);
   if (filter.background) linkBackground(byId, parsed, types, filter.background);
 
   return [...byId.entries()]
@@ -150,6 +156,20 @@ export function buildSessions(events: SourceEvent[], filter: SessionFilter): Ses
 const MIN_DELTA_MS = -2000;
 const MAX_DELTA_MS = 5000;
 const CLOSE_MS = 500;
+
+// Une autorisation s'arrête au message envoyé : petite marge pour les horloges et l'ordre d'écriture des logs.
+const END_MARGIN_MS = 100;
+const START_MARGIN_MS = 2000;
+
+/** Heure du dernier message envoyé de chaque session (celui qui la termine) : absente tant qu'aucun n'a été envoyé. */
+function sessionEnds(sessions: Map<string, Parsed[]>, ex: MessageExchange) {
+  const ends = new Map<string, number>();
+  for (const [id, lines] of sessions) {
+    const sent = lines.filter((l) => same(l.application, ex.application) && ex.sent.test(l.text)).map((l) => l.timestampMs);
+    if (sent.length) ends.set(id, Math.max(...sent));
+  }
+  return ends;
+}
 
 const toMs = (time: string) => Date.parse(time.trim().replace(' ', 'T').replace(',', '.'));
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -336,7 +356,11 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
     }))
     .sort((a, b) => a.startMs - b.startMs);
 
-  const candidates = (u: Unit) => messages.filter((m) => m.processes && u.startMs >= m.line.timestampMs && u.startMs <= m.endMs);
+  // Un traitement appartient à l'autorisation entre sa réception et son message envoyé, pas après (sauf exceptions).
+  const continues = (u: Unit) => !!ex.after && u.lines.some((l) => ex.after!.test(l.text));
+  const inside = (u: Unit, m: Message, from: number) =>
+    u.startMs >= m.line.timestampMs - from && (u.startMs <= m.endMs + END_MARGIN_MS || (continues(u) && u.startMs <= m.endMs + ex.maxMs));
+  const candidates = (u: Unit) => messages.filter((m) => m.processes && inside(u, m, 0));
   const give = (u: Unit, m: Message) => {
     sessions.get(m.id)!.push(...u.lines);
     if (u.authorization) m.served = true;
@@ -346,7 +370,7 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
   for (const u of units) {
     const text = u.lines.map((l) => l.text).join('\n');
     const quoted = (value?: string) => !!value && new RegExp(`(?<!\\d)${value.replace(/[^0-9A-Za-z]/g, '')}(?!\\d)`).test(text);
-    const all = messages.filter((m) => m.processes && Math.abs(u.startMs - m.line.timestampMs) <= ex.maxMs);
+    const all = messages.filter((m) => m.processes && inside(u, m, START_MARGIN_MS));
     const byReference = all.filter((m) => quoted(m.keys.f37));
     const exact = byReference.length ? byReference : all.filter((m) => quoted(m.keys.f11));
     if (exact.length === 1 && !(u.authorization && exact[0].served)) give(u, exact[0]);
@@ -373,7 +397,7 @@ const IN_CALL = /HttpTrace .*url=\[([^\]?]*)[^\]]*\] .*date=\[([^\]]+)\]/;
  * Appel sortant d'une session → requête reçue par l'application appelée : même chemin, heure la plus proche.
  * Toutes les lignes portant l'identifiant de la requête reçue rejoignent la session.
  */
-function followCalls(sessions: Map<string, Parsed[]>, parsed: Parsed[], follow: FollowLink) {
+function followCalls(sessions: Map<string, Parsed[]>, parsed: Parsed[], follow: FollowLink, ends: Map<string, number>, ex?: MessageExchange) {
   const taken = new Set([...sessions.values()].flat());
   const received = parsed.flatMap((line) => {
     const m = line.id && !taken.has(line) && same(line.application, follow.to) ? IN_CALL.exec(line.text) : null;
@@ -384,6 +408,9 @@ function followCalls(sessions: Map<string, Parsed[]>, parsed: Parsed[], follow: 
     for (const call of lines) {
       const out = same(call.application, follow.from) ? OUT_CALL.exec(call.text) : null;
       if (!out) continue;
+      // Un appel parti après le message envoyé n'appartient plus à cette autorisation (sauf création de réservation).
+      const end = ends.get(session);
+      if (end !== undefined && call.timestampMs > end + END_MARGIN_MS && !ex?.after?.test(call.text)) continue;
       for (const r of received) {
         const deltaMs = r.startMs - toMs(call.time);
         if (r.path === out[1] && deltaMs >= MIN_DELTA_MS && deltaMs <= MAX_DELTA_MS) candidates.push({ session, call, callee: r.id, deltaMs });
