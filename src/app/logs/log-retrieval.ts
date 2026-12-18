@@ -8,7 +8,7 @@ import { analyseConnectivity, formatDuration } from './connectivity';
 import { ConnectivityTimeline } from './connectivity-timeline';
 import { LogAggregator } from './log-aggregator';
 import { DirEntry, FoundFile, LogStore, saveBlob } from './log-store';
-import { Session, SourceEvent, buildSessions, countUnlinkedCalls, sessionsToText, type SessionLine } from './sessions';
+import { Session, SessionPart, SourceEvent, buildSessions, countUnlinkedCalls, sessionsToText, type SessionLine } from './sessions';
 import { TOOLS } from './tools.config';
 import { extractXml, formatXml } from './xml';
 
@@ -74,9 +74,9 @@ export class LogRetrieval {
     const pings = this.tool().pings;
     return pings ? this.sessions().filter((s) => pings.test(s.type)).length : 0;
   });
-  protected readonly types = computed(() => [...new Set(this.listed().map((s) => s.type).filter(Boolean))].sort());
+  protected readonly types = computed(() => [...new Set(this.listed().flatMap((s) => this.typesOf(s)).filter(Boolean))].sort());
   protected readonly visibleSessions = computed(() => {
-    const shown = this.listed().filter((s) => (!this.typeFilter() || s.type === this.typeFilter()) && (!this.errorsOnly() || s.errors > 0));
+    const shown = this.listed().filter((s) => (!this.typeFilter() || this.typesOf(s).includes(this.typeFilter())) && (!this.errorsOnly() || s.errors > 0));
     // En direct, les sessions les plus récentes d'abord : les nouvelles apparaissent en haut.
     return this.live() ? [...shown].reverse() : shown;
   });
@@ -418,7 +418,19 @@ export class LogRetrieval {
   }
 
   protected countOf(type: string) {
-    return this.listed().filter((s) => s.type === type).length;
+    return this.listed().filter((s) => this.typesOf(s).includes(type)).length;
+  }
+
+  /** Types de messages d'une session : un par partie (ex. 0200 et son accusé 9210). */
+  protected typesOf(s: Session) {
+    return s.parts ? s.parts.map((p) => p.type) : [s.type];
+  }
+
+  /** Parties à afficher : toutes, ou seulement celle du type choisi en haut de la liste. */
+  protected partsOf(s: Session): SessionPart[] {
+    if (!s.parts) return [{ type: s.type, lines: s.lines }];
+    const wanted = this.typeFilter();
+    return wanted ? s.parts.filter((p) => p.type === wanted) : s.parts;
   }
 
   protected toggleSession(id: string) {

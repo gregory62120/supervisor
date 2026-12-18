@@ -75,12 +75,20 @@ export interface SessionLine {
   raw: string;
 }
 
+/** Une partie d'une session (ex. l'autorisation 0200, puis l'accusé 9210 de l'hôte) : son propre schéma et ses propres logs. */
+export interface SessionPart {
+  type: string;
+  lines: SessionLine[];
+}
+
 export interface Session {
   id: string;
   type: string;
   start: string;
   startMs: number;
   lines: SessionLine[];
+  /** Présent quand la session regroupe plusieurs messages : chacun garde son schéma et ses logs. */
+  parts?: SessionPart[];
   errors: number;
   /** Présent si l'appelant a été rattaché par l'heure : écart entre l'appel et sa réception. */
   link?: { deltaMs: number; ambiguous: boolean };
@@ -129,22 +137,30 @@ export function buildSessions(events: SourceEvent[], filter: SessionFilter): Ses
     }
   }
 
-  const exchanged = filter.messages ? groupMessages(byId, parsed, types, filter.trigger, filter.messages) : new Map<string, Session['link']>();
+  // Partie d'une session à laquelle appartient une ligne (absente : la partie principale).
+  const partOf = new Map<Parsed, string>();
+  const exchanged = filter.messages ? groupMessages(byId, parsed, types, filter.trigger, filter.messages, partOf) : new Map<string, Session['link']>();
   const links = filter.link ? linkCallers(byId, parsed, filter.link) : new Map<string, Session['link']>();
   for (const [id, link] of exchanged) links.set(id, link);
-  const ends = filter.messages ? sessionEnds(byId, filter.messages) : new Map<string, number>();
-  for (const f of filter.follow ?? []) for (const [id, link] of followCalls(byId, parsed, f, ends, filter.messages)) links.set(id, link);
+  const ends = filter.messages ? sessionEnds(byId, filter.messages, filter.trigger) : new Map<string, number>();
+  for (const f of filter.follow ?? []) for (const [id, link] of followCalls(byId, parsed, f, ends, partOf, filter.messages)) links.set(id, link);
   if (filter.background) linkBackground(byId, parsed, types, filter.background);
 
   return [...byId.entries()]
     .map(([id, lines]) => {
       lines.sort((a, b) => a.timestampMs - b.timestampMs || a.seq - b.seq);
+      const toLine = ({ time, level, application, logger, text, raw }: Parsed): SessionLine => ({ time, level, application, logger, text, raw });
+      const extra = [...new Set(lines.map((l) => partOf.get(l)).filter((t): t is string => !!t))];
+      const parts = extra.length
+        ? [types.get(id) ?? '', ...extra].map((type, i) => ({ type, lines: lines.filter((l) => (i ? partOf.get(l) === type : !partOf.has(l))).map(toLine) }))
+        : undefined;
       return {
         id,
         type: types.get(id) ?? '',
         start: lines[0].time,
         startMs: lines[0].timestampMs,
         lines: lines.map(({ time, level, application, logger, text, raw }) => ({ time, level, application, logger, text, raw })),
+        ...(parts ? { parts } : {}),
         errors: lines.filter((l) => l.level === 'ERROR' || l.level === 'FATAL').length,
         link: links.get(id),
       };
@@ -160,15 +176,35 @@ const CLOSE_MS = 500;
 // Une autorisation s'arrête au message envoyé : petite marge pour les horloges et l'ordre d'écriture des logs.
 const END_MARGIN_MS = 100;
 const START_MARGIN_MS = 2000;
+/** Durée pendant laquelle le traitement d'un accusé de l'hôte (9xxx) est attendu. */
+const ACK_MS = 3000;
 
 /** Heure du dernier message envoyé de chaque session (celui qui la termine) : absente tant qu'aucun n'a été envoyé. */
-function sessionEnds(sessions: Map<string, Parsed[]>, ex: MessageExchange) {
+function sessionEnds(sessions: Map<string, Parsed[]>, ex: MessageExchange, trigger: RegExp) {
   const ends = new Map<string, number>();
   for (const [id, lines] of sessions) {
-    const sent = lines.filter((l) => same(l.application, ex.application) && ex.sent.test(l.text)).map((l) => l.timestampMs);
-    if (sent.length) ends.set(id, Math.max(...sent));
+    const own = lines.filter((l) => same(l.application, ex.application));
+    const ends9 = own.filter((l) => trigger.exec(l.text)?.[1]?.startsWith('9')).map((l) => l.timestampMs + ACK_MS);
+    const sent = own.filter((l) => ex.sent.test(l.text)).map((l) => l.timestampMs);
+    const end = Math.max(...sent, ...ends9);
+    if (Number.isFinite(end)) ends.set(id, end);
   }
   return ends;
+}
+
+const SKEW_RANGE_MS = 3000;
+/** Fenêtre, avant la trace d'une requête reçue, où ses lignes sans identifiant sont rattachées. */
+const TAIL_MS = 60;
+const SKEW_CLUSTER_MS = 60;
+
+/** Écart d'horloge le plus fréquent entre les appels et leur réception (aucun s'il n'y a pas de regroupement net). */
+function clockSkew(deltas: number[]) {
+  let best = { offset: 0, count: 0 };
+  for (const d of deltas) {
+    const count = deltas.filter((o) => Math.abs(o - d) <= SKEW_CLUSTER_MS).length;
+    if (count > best.count || (count === best.count && Math.abs(d) < Math.abs(best.offset))) best = { offset: d, count };
+  }
+  return best.count >= 3 ? { offset: best.offset, found: true } : { offset: 0, found: false };
 }
 
 const toMs = (time: string) => Date.parse(time.trim().replace(' ', 'T').replace(',', '.'));
@@ -270,6 +306,8 @@ interface Message {
   /** Traitement (identifiant de requête) qui se termine par l'envoi de la réponse à ce message : lien exact. */
   claimed: Parsed[];
   reply?: Parsed;
+  /** Accusé de l'hôte (9xxx) déjà rattaché à ce message. */
+  acked?: boolean;
 }
 
 /** Lignes d'un même traitement : un identifiant de requête, ou un appel sans identifiant et ses suites. */
@@ -285,29 +323,36 @@ interface Unit {
  * confirme). Les traitements sont ensuite répartis entre les demandes reçues : d'abord ceux qui citent la
  * référence ou le numéro d'audit du message, puis les autres dans l'ordre d'arrivée.
  */
-function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types: Map<string, string>, trigger: RegExp, ex: MessageExchange) {
+function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types: Map<string, string>, trigger: RegExp, ex: MessageExchange, partOf: Map<Parsed, string>) {
   const lines = parsed.filter((l) => same(l.application, ex.application)).sort((a, b) => a.timestampMs - b.timestampMs || a.seq - b.seq);
   const taken = new Set<Parsed>();
   const mtiOf = (re: RegExp, l: Parsed) => re.exec(l.text)?.[1] ?? '';
-  const offset = (mti: string, delta: number) => (mti ? String(Number(mti) + delta).padStart(4, '0') : '');
+  // Réponse à une demande : 0200 → 0210, 0220 et sa répétition 0221 → 0230. L'accusé de l'hôte (9230…) répète notre message.
+  const answerOf = (mti: string) => (mti ? `${mti[0]}${mti[1]}${Number(mti[2]) + 1}0` : '');
+  const isAck = (mti: string) => mti.startsWith('9');
+  const isAnswer = (mti: string) => !isAck(mti) && Number(mti[2]) % 2 === 1;
+  const requestsOf = (mti: string) => [`${mti.slice(0, 2)}${Number(mti[2]) - 1}0`, `${mti.slice(0, 2)}${Number(mti[2]) - 1}1`];
 
   const messages: Message[] = [];
   lines.forEach((line, i) => {
     if (line.id || !trigger.test(line.text)) return;
     const mti = mtiOf(trigger, line);
     const keys = isoKeys(line.text);
-    const isResponse = Number(mti[2]) % 2 === 1;
-    const wanted = offset(mti, isResponse ? -10 : 10);
-    const matches = (l: Parsed) =>
-      !l.id && !taken.has(l) && ex.sent.test(l.text) && Math.abs(l.timestampMs - line.timestampMs) <= ex.maxMs &&
-      (!wanted || mtiOf(ex.sent, l) === wanted) && sameTransaction(keys, isoKeys(l.text));
-    const other = isResponse ? lines.slice(0, i).reverse().find(matches) : lines.slice(i + 1).find(matches);
+    const ack = isAck(mti);
+    const isResponse = isAnswer(mti);
+    const matches = (l: Parsed) => {
+      const sent = mtiOf(ex.sent, l);
+      const right = !mti || (isResponse ? requestsOf(mti).includes(sent) : sent === answerOf(mti));
+      return !l.id && !taken.has(l) && ex.sent.test(l.text) && Math.abs(l.timestampMs - line.timestampMs) <= ex.maxMs && right && sameTransaction(keys, isoKeys(l.text));
+    };
+    const other = ack ? undefined : isResponse ? lines.slice(0, i).reverse().find(matches) : lines.slice(i + 1).find(matches);
     taken.add(line);
     if (other) taken.add(other);
     messages.push({
       id: `tcp-${messages.length + 1}`, line, mti, keys, other,
-      endMs: !isResponse && other ? other.timestampMs : line.timestampMs + ex.maxMs,
-      processes: !isResponse && !mti.startsWith('08'),
+      endMs: ack ? line.timestampMs + ACK_MS : !isResponse && other ? other.timestampMs : line.timestampMs + ex.maxMs,
+      // L'accusé déclenche lui aussi un traitement (appel à l'autorisation, création de réservation).
+      processes: ack || (!isResponse && !mti.startsWith('08')),
       served: false, ambiguous: false, claimed: [],
     });
   });
@@ -316,8 +361,8 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
   // Toutes les lignes portant son identifiant (appel, base de données, autres applications) rejoignent la session.
   const claimedIds = new Set<string>();
   const sentWithId = parsed.filter((l) => l.id && !taken.has(l) && ex.sent.test(l.text));
-  for (const m of messages.filter((x) => x.processes && x.keys.f11)) {
-    const wanted = offset(m.mti, 10);
+  for (const m of messages.filter((x) => x.processes && !isAck(x.mti) && x.keys.f11)) {
+    const wanted = answerOf(m.mti);
     const reply = sentWithId
       .filter((l) => {
         const keys = isoKeys(l.text);
@@ -341,7 +386,11 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
   const loose: Parsed[][] = [];
   let current: Parsed[] | undefined;
   for (const l of lines) {
-    if (taken.has(l) || trigger.test(l.text) || ex.sent.test(l.text)) continue;
+    // Un message TCP interrompt la suite de lignes d'un appel : ce qui suit appartient à un autre traitement.
+    if (taken.has(l) || trigger.test(l.text) || ex.sent.test(l.text)) {
+      current = undefined;
+      continue;
+    }
     if (l.id) {
       if (!types.has(l.id) && !claimedIds.has(l.id)) byId.set(l.id, [...(byId.get(l.id) ?? []), l]);
     } else if (OUT_CALL.test(l.text)) loose.push((current = [l]));
@@ -385,6 +434,22 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
     } else if (open.length === 1) give(u, open[0]);
   }
 
+  // L'accusé de l'hôte (9230 pour notre 0230) clôt l'échange : lui et son traitement rejoignent l'autorisation.
+  const sentOf = (m: Message) => m.other ?? m.reply;
+  for (const a of messages.filter((m) => isAck(m.mti))) {
+    const owner = messages.find((m) => {
+      const sent = sentOf(m);
+      return !isAck(m.mti) && !m.acked && !!sent && mtiOf(ex.sent, sent) === `0${a.mti.slice(1)}` && sameTransaction(isoKeys(sent.text), a.keys) &&
+        a.line.timestampMs >= sent.timestampMs && a.line.timestampMs - sent.timestampMs <= ex.maxMs;
+    });
+    if (!owner) continue;
+    owner.acked = true;
+    for (const l of sessions.get(a.id)!) partOf.set(l, a.mti);
+    sessions.get(owner.id)!.push(...sessions.get(a.id)!);
+    sessions.delete(a.id);
+    types.delete(a.id);
+  }
+
   return new Map<string, Session['link']>(
     messages.filter((m) => m.other || m.reply).map((m) => [m.id, { deltaMs: Math.abs((m.other ?? m.reply)!.timestampMs - m.line.timestampMs), ambiguous: m.ambiguous && !m.reply }]),
   );
@@ -397,12 +462,13 @@ const IN_CALL = /HttpTrace .*url=\[([^\]?]*)[^\]]*\] .*date=\[([^\]]+)\]/;
  * Appel sortant d'une session → requête reçue par l'application appelée : même chemin, heure la plus proche.
  * Toutes les lignes portant l'identifiant de la requête reçue rejoignent la session.
  */
-function followCalls(sessions: Map<string, Parsed[]>, parsed: Parsed[], follow: FollowLink, ends: Map<string, number>, ex?: MessageExchange) {
+function followCalls(sessions: Map<string, Parsed[]>, parsed: Parsed[], follow: FollowLink, ends: Map<string, number>, partOf: Map<Parsed, string>, ex?: MessageExchange) {
   const taken = new Set([...sessions.values()].flat());
   const received = parsed.flatMap((line) => {
     const m = line.id && !taken.has(line) && same(line.application, follow.to) ? IN_CALL.exec(line.text) : null;
-    return m ? [{ id: line.id, path: m[1], startMs: toMs(m[2]) }] : [];
+    return m ? [{ id: line.id, path: m[1], startMs: toMs(m[2]), loggedMs: line.timestampMs }] : [];
   });
+  const attached = new Set<Parsed>();
   const candidates: { session: string; call: Parsed; callee: string; deltaMs: number }[] = [];
   for (const [session, lines] of sessions) {
     for (const call of lines) {
@@ -413,10 +479,17 @@ function followCalls(sessions: Map<string, Parsed[]>, parsed: Parsed[], follow: 
       if (end !== undefined && call.timestampMs > end + END_MARGIN_MS && !ex?.after?.test(call.text)) continue;
       for (const r of received) {
         const deltaMs = r.startMs - toMs(call.time);
-        if (r.path === out[1] && deltaMs >= MIN_DELTA_MS && deltaMs <= MAX_DELTA_MS) candidates.push({ session, call, callee: r.id, deltaMs });
+        if (r.path === out[1] && deltaMs >= MIN_DELTA_MS - SKEW_RANGE_MS && deltaMs <= MAX_DELTA_MS + SKEW_RANGE_MS) candidates.push({ session, call, callee: r.id, deltaMs });
       }
     }
   }
+  // Les horloges des deux serveurs peuvent différer de quelques centaines de ms : les bons rapprochements
+  // se regroupent autour du même écart, que l'on retire avant de choisir le plus proche.
+  const skew = clockSkew(candidates.map((c) => c.deltaMs));
+  for (const c of candidates) c.deltaMs -= skew.offset;
+  // Une fois l'écart d'horloge retiré, deux rapprochements ne se confondent que s'ils sont presque aussi bons.
+  const close = skew.found ? SKEW_CLUSTER_MS : CLOSE_MS;
+  candidates.splice(0, candidates.length, ...candidates.filter((c) => c.deltaMs >= MIN_DELTA_MS && c.deltaMs <= MAX_DELTA_MS));
   candidates.sort((a, b) => Math.abs(a.deltaMs) - Math.abs(b.deltaMs));
 
   const links = new Map<string, Session['link']>();
@@ -426,9 +499,19 @@ function followCalls(sessions: Map<string, Parsed[]>, parsed: Parsed[], follow: 
     if (calls.has(c.call) || callees.has(c.callee)) continue;
     calls.add(c.call);
     callees.add(c.callee);
-    const rivals = candidates.filter((o) => (o.call === c.call) !== (o.callee === c.callee) && Math.abs(o.deltaMs) - Math.abs(c.deltaMs) < CLOSE_MS);
+    const rivals = candidates.filter((o) => (o.call === c.call) !== (o.callee === c.callee) && Math.abs(o.deltaMs) - Math.abs(c.deltaMs) < close);
     links.set(c.session, { deltaMs: c.deltaMs, ambiguous: rivals.length > 0 || !!links.get(c.session)?.ambiguous });
-    sessions.get(c.session)!.push(...parsed.filter((l) => l.id === c.callee && same(l.application, follow.to) && !taken.has(l)));
+    const callee = received.find((r) => r.id === c.callee)!;
+    // Les appels lancés en fin de traitement n'ont souvent pas d'identifiant : on les rattache par l'heure de la fin de la requête.
+    const tail = parsed.filter(
+      (l) => !l.id && same(l.application, follow.to) && !taken.has(l) && !attached.has(l) && l.timestampMs > callee.loggedMs - TAIL_MS && l.timestampMs <= callee.loggedMs + 5,
+    );
+    tail.forEach((l) => attached.add(l));
+    const added = [...parsed.filter((l) => l.id === c.callee && same(l.application, follow.to) && !taken.has(l)), ...tail];
+    // Le traitement appelé reste dans la partie de la session qui l'a appelé.
+    const part = partOf.get(c.call);
+    if (part) for (const l of added) partOf.set(l, part);
+    sessions.get(c.session)!.push(...added);
   }
   return links;
 }
