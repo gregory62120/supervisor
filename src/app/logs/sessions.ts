@@ -75,12 +75,20 @@ export interface SessionLine {
   raw: string;
 }
 
+/** Une partie d'une session (ex. l'autorisation 0200, puis l'accusé 9210 de l'hôte) : son propre schéma et ses propres logs. */
+export interface SessionPart {
+  type: string;
+  lines: SessionLine[];
+}
+
 export interface Session {
   id: string;
   type: string;
   start: string;
   startMs: number;
   lines: SessionLine[];
+  /** Présent quand la session regroupe plusieurs messages : chacun garde son schéma et ses logs. */
+  parts?: SessionPart[];
   errors: number;
   /** Présent si l'appelant a été rattaché par l'heure : écart entre l'appel et sa réception. */
   link?: { deltaMs: number; ambiguous: boolean };
@@ -129,22 +137,30 @@ export function buildSessions(events: SourceEvent[], filter: SessionFilter): Ses
     }
   }
 
-  const exchanged = filter.messages ? groupMessages(byId, parsed, types, filter.trigger, filter.messages) : new Map<string, Session['link']>();
+  // Partie d'une session à laquelle appartient une ligne (absente : la partie principale).
+  const partOf = new Map<Parsed, string>();
+  const exchanged = filter.messages ? groupMessages(byId, parsed, types, filter.trigger, filter.messages, partOf) : new Map<string, Session['link']>();
   const links = filter.link ? linkCallers(byId, parsed, filter.link) : new Map<string, Session['link']>();
   for (const [id, link] of exchanged) links.set(id, link);
   const ends = filter.messages ? sessionEnds(byId, filter.messages, filter.trigger) : new Map<string, number>();
-  for (const f of filter.follow ?? []) for (const [id, link] of followCalls(byId, parsed, f, ends, filter.messages)) links.set(id, link);
+  for (const f of filter.follow ?? []) for (const [id, link] of followCalls(byId, parsed, f, ends, partOf, filter.messages)) links.set(id, link);
   if (filter.background) linkBackground(byId, parsed, types, filter.background);
 
   return [...byId.entries()]
     .map(([id, lines]) => {
       lines.sort((a, b) => a.timestampMs - b.timestampMs || a.seq - b.seq);
+      const toLine = ({ time, level, application, logger, text, raw }: Parsed): SessionLine => ({ time, level, application, logger, text, raw });
+      const extra = [...new Set(lines.map((l) => partOf.get(l)).filter((t): t is string => !!t))];
+      const parts = extra.length
+        ? [types.get(id) ?? '', ...extra].map((type, i) => ({ type, lines: lines.filter((l) => (i ? partOf.get(l) === type : !partOf.has(l))).map(toLine) }))
+        : undefined;
       return {
         id,
         type: types.get(id) ?? '',
         start: lines[0].time,
         startMs: lines[0].timestampMs,
         lines: lines.map(({ time, level, application, logger, text, raw }) => ({ time, level, application, logger, text, raw })),
+        ...(parts ? { parts } : {}),
         errors: lines.filter((l) => l.level === 'ERROR' || l.level === 'FATAL').length,
         link: links.get(id),
       };
@@ -307,7 +323,7 @@ interface Unit {
  * confirme). Les traitements sont ensuite répartis entre les demandes reçues : d'abord ceux qui citent la
  * référence ou le numéro d'audit du message, puis les autres dans l'ordre d'arrivée.
  */
-function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types: Map<string, string>, trigger: RegExp, ex: MessageExchange) {
+function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types: Map<string, string>, trigger: RegExp, ex: MessageExchange, partOf: Map<Parsed, string>) {
   const lines = parsed.filter((l) => same(l.application, ex.application)).sort((a, b) => a.timestampMs - b.timestampMs || a.seq - b.seq);
   const taken = new Set<Parsed>();
   const mtiOf = (re: RegExp, l: Parsed) => re.exec(l.text)?.[1] ?? '';
@@ -428,6 +444,7 @@ function groupMessages(sessions: Map<string, Parsed[]>, parsed: Parsed[], types:
     });
     if (!owner) continue;
     owner.acked = true;
+    for (const l of sessions.get(a.id)!) partOf.set(l, a.mti);
     sessions.get(owner.id)!.push(...sessions.get(a.id)!);
     sessions.delete(a.id);
     types.delete(a.id);
@@ -445,7 +462,7 @@ const IN_CALL = /HttpTrace .*url=\[([^\]?]*)[^\]]*\] .*date=\[([^\]]+)\]/;
  * Appel sortant d'une session → requête reçue par l'application appelée : même chemin, heure la plus proche.
  * Toutes les lignes portant l'identifiant de la requête reçue rejoignent la session.
  */
-function followCalls(sessions: Map<string, Parsed[]>, parsed: Parsed[], follow: FollowLink, ends: Map<string, number>, ex?: MessageExchange) {
+function followCalls(sessions: Map<string, Parsed[]>, parsed: Parsed[], follow: FollowLink, ends: Map<string, number>, partOf: Map<Parsed, string>, ex?: MessageExchange) {
   const taken = new Set([...sessions.values()].flat());
   const received = parsed.flatMap((line) => {
     const m = line.id && !taken.has(line) && same(line.application, follow.to) ? IN_CALL.exec(line.text) : null;
@@ -490,7 +507,11 @@ function followCalls(sessions: Map<string, Parsed[]>, parsed: Parsed[], follow: 
       (l) => !l.id && same(l.application, follow.to) && !taken.has(l) && !attached.has(l) && l.timestampMs > callee.loggedMs - TAIL_MS && l.timestampMs <= callee.loggedMs + 5,
     );
     tail.forEach((l) => attached.add(l));
-    sessions.get(c.session)!.push(...parsed.filter((l) => l.id === c.callee && same(l.application, follow.to) && !taken.has(l)), ...tail);
+    const added = [...parsed.filter((l) => l.id === c.callee && same(l.application, follow.to) && !taken.has(l)), ...tail];
+    // Le traitement appelé reste dans la partie de la session qui l'a appelé.
+    const part = partOf.get(c.call);
+    if (part) for (const l of added) partOf.set(l, part);
+    sessions.get(c.session)!.push(...added);
   }
   return links;
 }

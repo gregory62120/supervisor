@@ -287,6 +287,7 @@ describe('autorisations : messages TCP sans identifiant de requête', () => {
       tcp(5, '10:00:00.152', call),
     ], auth);
     expect(sessions.map((s) => [s.type, s.lines.length, calls(s)])).toEqual([['0221', 5, 2]]);
+    expect(sessions[0].parts!.map((p) => [p.type, p.lines.length, p.lines.filter((l) => l.text.startsWith('Creating')).length])).toEqual([['0221', 3, 1], ['9230', 2, 1]]);
   });
 
   describe('horloges décalées entre bicei-application et bicei-api', () => {
