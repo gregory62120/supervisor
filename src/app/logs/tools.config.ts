@@ -81,6 +81,8 @@ export const TOOLS: Tool[] = [
         application: 'bicei-application',
         sent: /BICEI TCP message sent:\s*(?:ISO\d{9}(\d{4}))?/,
         maxMs: 30000,
+        // Après le message envoyé plus rien n'est rattaché, sauf la création de réservation.
+        after: /r[ée]servation/i,
       },
       follow: [
         { from: 'bicei-application', to: 'bicei-api' },

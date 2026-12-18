@@ -222,4 +222,59 @@ describe('autorisations : messages TCP sans identifiant de requête', () => {
     expect(sessions.map(calls)).toEqual([1, 1]);
     expect(sessions.map((s) => s.link?.ambiguous)).toEqual([false, false]);
   });
+
+  const lineOf = (app: string, seq: number, time: string, id: string, text: string) =>
+    ev(app, seq, `2026-11-02 ${time}|INFO|${id}|${app.toUpperCase()}|c.Api|${text}`);
+
+  it("ne rattache pas, après le message envoyé, un traitement qui cite pourtant le même numéro d'audit", () => {
+    const sessions = buildSessions([
+      tcp(1, '10:00:00.000', msg('received', '0100', '111111')),
+      tcp(2, '10:00:00.500', msg('sent', '0110', '111111')),
+      ...unit(3, '10:00:01.000', 'x', '{"stan":"111111"}'),
+    ], auth);
+    expect(sessions.map(calls)).toEqual([0]);
+  });
+
+  it('laisse la création de réservation continuer après le message envoyé', () => {
+    const reservation = 'Creating POST request for api=[BICEI] url=[https://h/bicei-api/v1/reservations]';
+    const [s] = buildSessions([
+      tcp(1, '10:00:00.000', msg('received', '0100', '111111')),
+      tcp(2, '10:00:00.500', msg('sent', '0110', '111111')),
+      lineOf('bicei-application', 3, '10:00:01.000', '', reservation),
+      lineOf('bicei-application', 4, '10:00:01.010', '', 'Request body=[{"stan":"111111"}]'),
+    ], auth);
+    expect(s.lines.some((l) => l.text.includes('/reservations]'))).toBe(true);
+  });
+
+  it("se fie à l'identifiant de requête de bicei-application, propagé aux autres applications", () => {
+    const sessions = buildSessions([
+      lineOf('bicei-application', 1, '10:00:00.000', 'u1', 'BICEI TCP message received: ISO006000060010072300000'),
+      lineOf('bicei-application', 2, '10:00:00.010', 'u2', 'BICEI TCP message received: ISO006000060010072300000'),
+      lineOf('bicei-api', 3, '10:00:00.100', 'u2', 'a'),
+      lineOf('card-api', 4, '10:00:00.110', 'u1', 'b'),
+      lineOf('card-api', 5, '10:00:00.120', 'u2', 'c'),
+      lineOf('bicei-api', 6, '10:00:00.130', 'u1', 'd'),
+      lineOf('bicei-application', 7, '10:00:00.300', 'u2', 'BICEI TCP message sent: ISO006000060011072300000'),
+      lineOf('bicei-application', 8, '10:00:00.310', 'u1', 'BICEI TCP message sent: ISO006000060011072300000'),
+    ], auth);
+    expect(sessions.map((s) => [s.id, s.lines.map((l) => l.application).join()])).toEqual([
+      ['u1', 'bicei-application,card-api,bicei-api,bicei-application'],
+      ['u2', 'bicei-application,bicei-api,card-api,bicei-application'],
+    ]);
+  });
+
+  it('ne suit pas un appel parti vers card-api après le message envoyé', () => {
+    const out = (seq: number, time: string, path: string) => lineOf('bicei-api', seq, time, 'u1', `Creating POST request for api=[CARD] url=[https://h${path}]`);
+    const inCall = (seq: number, time: string, id: string, path: string, at: string) =>
+      lineOf('card-api', seq, time, id, `HttpTrace appCode=[CARD] url=[${path}] status=[200] date=[2026-11-02T${at}]`);
+    const [s] = buildSessions([
+      lineOf('bicei-application', 1, '10:00:00.000', 'u1', 'BICEI TCP message received: ISO006000060010072300000'),
+      out(2, '10:00:00.100', '/card-api/v1/check'),
+      inCall(3, '10:00:00.150', 'c1', '/card-api/v1/check', '10:00:00.110'),
+      lineOf('bicei-application', 4, '10:00:00.300', 'u1', 'BICEI TCP message sent: ISO006000060011072300000'),
+      out(5, '10:00:02.000', '/card-api/v1/late'),
+      inCall(6, '10:00:02.050', 'c2', '/card-api/v1/late', '10:00:02.010'),
+    ], auth);
+    expect(s.lines.filter((l) => l.application === 'card-api').map((l) => l.text.includes('/check]'))).toEqual([true]);
+  });
 });
