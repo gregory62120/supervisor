@@ -91,6 +91,7 @@ h3.group { font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; 
 .when { font-variant-numeric: tabular-nums; }
 .sid { color: var(--muted); }
 .muted-inline { color: var(--muted); font-size: .85rem; margin-right: auto; }
+.part-head { display: flex; align-items: center; gap: .5rem; padding: .5rem 1rem; background: #eef2ff; border-top: 1px solid #c7d2fe; font-weight: 600; }
 .lines { background: #14172a; color: #d8dcf0; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: .6rem .8rem; max-height: 28rem; overflow: auto; }
 .line { display: grid; grid-template-columns: 6.5rem 3.6rem 9rem 1fr; gap: .6rem; padding: .1rem 0; }
 .lt { color: #8a90b3; }
