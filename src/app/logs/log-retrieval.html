@@ -161,7 +161,7 @@
           @if (sessions().length) {
             <div class="toolbar">
               <div class="chips">
-                <button class="chip" [class.on]="!typeFilter()" (click)="typeFilter.set('')">Toutes ({{ sessions().length }})</button>
+                <button class="chip" [class.on]="!typeFilter()" (click)="typeFilter.set('')">Toutes ({{ listed().length }})</button>
                 @for (t of types(); track t) {
                   <button class="chip" [class.on]="typeFilter() === t" (click)="typeFilter.set(t)">{{ t }} ({{ countOf(t) }})</button>
                 }
@@ -170,6 +170,12 @@
                 <input type="checkbox" [ngModel]="errorsOnly()" (ngModelChange)="errorsOnly.set($event)" name="errorsOnly" />
                 Avec erreurs seulement
               </label>
+              @if (tool().pings) {
+                <label class="check">
+                  <input type="checkbox" [ngModel]="hidePings()" (ngModelChange)="hidePings.set($event); typeFilter.set('')" name="hidePings" />
+                  Masquer les pings 0800 / 0810 ({{ pingCount() }})
+                </label>
+              }
               <button class="ghost" (click)="downloadSessions()">⬇ Télécharger ({{ visibleSessions().length }})</button>
             </div>
 
