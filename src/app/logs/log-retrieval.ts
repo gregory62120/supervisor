@@ -61,11 +61,22 @@ export class LogRetrieval {
   protected readonly sessions = signal<Session[]>([]);
   protected readonly typeFilter = signal('');
   protected readonly errorsOnly = signal(false);
+  /** Masque les pings (0800/0810) des outils qui en ont : actif par défaut. */
+  protected readonly hidePings = signal(true);
   protected readonly openIds = signal<ReadonlySet<string>>(new Set());
   protected readonly limit = signal(100);
-  protected readonly types = computed(() => [...new Set(this.sessions().map((s) => s.type).filter(Boolean))].sort());
+  /** Sessions hors pings masqués : base des filtres, des puces de type et de leurs compteurs. */
+  protected readonly listed = computed(() => {
+    const pings = this.tool().pings;
+    return pings && this.hidePings() ? this.sessions().filter((s) => !pings.test(s.type)) : this.sessions();
+  });
+  protected readonly pingCount = computed(() => {
+    const pings = this.tool().pings;
+    return pings ? this.sessions().filter((s) => pings.test(s.type)).length : 0;
+  });
+  protected readonly types = computed(() => [...new Set(this.listed().map((s) => s.type).filter(Boolean))].sort());
   protected readonly visibleSessions = computed(() => {
-    const shown = this.sessions().filter((s) => (!this.typeFilter() || s.type === this.typeFilter()) && (!this.errorsOnly() || s.errors > 0));
+    const shown = this.listed().filter((s) => (!this.typeFilter() || s.type === this.typeFilter()) && (!this.errorsOnly() || s.errors > 0));
     // En direct, les sessions les plus récentes d'abord : les nouvelles apparaissent en haut.
     return this.live() ? [...shown].reverse() : shown;
   });
@@ -366,6 +377,7 @@ export class LogRetrieval {
     this.unlinked.set(0);
     this.typeFilter.set('');
     this.errorsOnly.set(false);
+    this.hidePings.set(true);
     this.openIds.set(new Set());
     this.limit.set(100);
   }
@@ -406,7 +418,7 @@ export class LogRetrieval {
   }
 
   protected countOf(type: string) {
-    return this.sessions().filter((s) => s.type === type).length;
+    return this.listed().filter((s) => s.type === type).length;
   }
 
   protected toggleSession(id: string) {

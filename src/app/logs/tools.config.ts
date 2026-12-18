@@ -18,6 +18,8 @@ export interface Tool {
   connectivity?: ConnectivityConfig;
   /** Schéma des interactions d'une session : qui appelle, qui sont les applications de l'équipe. */
   diagram?: { team: Member[]; teamLabel: string; client: string };
+  /** Types de session qui sont de simples pings (ex. 0800/0810) : masqués par défaut, au choix de l'utilisateur. */
+  pings?: RegExp;
   /** Message affiché quand aucune session n'est trouvée. */
   empty?: string;
 }
@@ -27,12 +29,14 @@ export const TOOLS: Tool[] = [
     id: '3ds',
     name: '3DS',
     diagram: { team: THREE_DS_TEAM, teamLabel: 'ÉQUIPE 3DS', client: 'Client' },
-    empty: 'Aucune session « Start Authentification Session » (DYN, TFA, OOB) ni appel verify-factors ce jour-là.',
+    empty:
+      'Aucune session « Start Authentification Session » (DYN, TFA, OOB) ni appel verify-factors ce jour-là.',
     applications: ['secure-protocol-application', 'bicei-api'],
     // Une session 3DS commence par « Start Authentification Session with Type: DYN|TFA|OOB ».
     filter: {
       // verify-factors est une requête à part, sans ligne « Start… » : sa trace de réception la désigne.
-      trigger: /Start Authentification Session with Type: (DYN|TFA|OOB)\b|HttpTrace .*url=\[[^\]]*\/(verify-factors)\]/,
+      trigger:
+        /Start Authentification Session with Type: (DYN|TFA|OOB)\b|HttpTrace .*url=\[[^\]]*\/(verify-factors)\]/,
       // Les appels à Nexi partent d'un traitement asynchrone sans identifiant de requête : on les rattache
       // par l'heure à la dernière session OOB (appels repris toutes les ~10 s tant que la transaction n'est pas validée).
       background: {
@@ -73,7 +77,11 @@ export const TOOLS: Tool[] = [
     filter: {
       // Le type ISO 8583 (0100, 0810…) suit les 9 chiffres d'en-tête : « ISO006000066 0810 … ».
       trigger: /BICEI TCP message received:\s*(?:ISO\d{9}(\d{4}))?/,
-      messages: { application: 'bicei-application', sent: /BICEI TCP message sent:\s*(?:ISO\d{9}(\d{4}))?/, maxMs: 30000 },
+      messages: {
+        application: 'bicei-application',
+        sent: /BICEI TCP message sent:\s*(?:ISO\d{9}(\d{4}))?/,
+        maxMs: 30000,
+      },
       follow: [
         { from: 'bicei-application', to: 'bicei-api' },
         { from: 'bicei-api', to: 'card-api' },
@@ -81,13 +89,32 @@ export const TOOLS: Tool[] = [
     },
     diagram: {
       team: [
-        { id: 'tcp', application: 'bicei-application', role: 'canal TCP', match: /bicei-application/i },
-        { id: 'back', application: 'bicei-api', role: 'back', match: /bicei-api/i, apiCode: /^BICEI/ },
-        { id: 'card', application: 'card-api', role: 'cartes', match: /card-api/i, apiCode: /^CARD/ },
+        {
+          id: 'tcp',
+          application: 'bicei-application',
+          role: 'canal TCP',
+          match: /bicei-application/i,
+        },
+        {
+          id: 'back',
+          application: 'bicei-api',
+          role: 'back',
+          match: /bicei-api/i,
+          apiCode: /^BICEI/,
+        },
+        {
+          id: 'card',
+          application: 'card-api',
+          role: 'cartes',
+          match: /card-api/i,
+          apiCode: /^CARD/,
+        },
       ],
-      teamLabel: 'NOTRE ÉQUIPE',
+      teamLabel: 'DD30',
       client: 'Canal TCP',
     },
+    // 0800 / 0810 : gestion du réseau (test de présence, connexion), pas des autorisations.
+    pings: /^08/,
     empty: 'Aucune ligne « BICEI TCP message received: » ce jour-là.',
   },
 ];
